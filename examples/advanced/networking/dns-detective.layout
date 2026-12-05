@@ -1,0 +1,9 @@
+# examples/advanced/networking/dns-detective.layout - DNS detective
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow dns-detective
+layout_id: dns-detective
+focus: host
+dig: anchor=host, side=right, size=50%
+dnstrace: anchor=host, side=bottom, size=30%
+nslookup: anchor=host, side=left, size=50%

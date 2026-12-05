@@ -1,0 +1,9 @@
+# examples/advanced/database/pg-workbench.layout - Postgres workbench
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow pg-workbench
+layout_id: pg-workbench
+focus: host
+pgcli: anchor=host, side=right, size=45%
+lnav: anchor=host, side=bottom, size=25%
+rg: anchor=host, side=left

@@ -1,0 +1,9 @@
+# examples/advanced/markdown-docs/api-docs-live.layout - API docs with live calls
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow api-docs-live
+layout_id: api-docs-live
+focus: host
+glow: anchor=host, side=right, size=40%
+jq: anchor=host, side=bottom, size=20%
+httpie: anchor=host, side=left

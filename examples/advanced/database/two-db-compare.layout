@@ -1,0 +1,9 @@
+# examples/advanced/database/two-db-compare.layout - Two-database compare
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow two-db-compare
+layout_id: two-db-compare
+focus: host
+pgcli: anchor=host, side=right, size=45%
+usql: anchor=host, side=left, size=45%
+jq: anchor=host, side=bottom, size=20%

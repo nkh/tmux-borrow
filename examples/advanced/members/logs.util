@@ -1,0 +1,4 @@
+# examples/advanced/members/logs.util - STUB member for the advanced layouts.
+# log tailer - adjust the path to a log that exists on your system; slot is auto-assigned by tum. Refine command/args/env/cwd as needed.
+command: tail
+args: -n 200 -f /var/log/syslog

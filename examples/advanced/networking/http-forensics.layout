@@ -1,0 +1,9 @@
+# examples/advanced/networking/http-forensics.layout - HTTP forensics
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow http-forensics
+layout_id: http-forensics
+focus: host
+httpie: anchor=host, side=right, size=40%
+jq: anchor=host, side=bottom, size=20%
+lnav: anchor=host, side=left, size=40%

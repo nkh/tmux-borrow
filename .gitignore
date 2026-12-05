@@ -1,0 +1,11 @@
+*.swp
+*.swo
+
+# transient suite run logs (written by t/run.sh / run-suite.sh to the repo root)
+baseline-*.log
+
+# generated manpages — the markdown sources (man/*.md) are canonical and
+# tracked; the rendered roff (man/*.1, man/*.5, man/*.7) is produced by `make man`.
+man/*.1
+man/*.5
+man/*.7

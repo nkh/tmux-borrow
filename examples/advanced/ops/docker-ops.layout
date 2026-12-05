@@ -1,0 +1,9 @@
+# examples/advanced/ops/docker-ops.layout - Docker ops
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow docker-ops
+layout_id: docker-ops
+focus: host
+lazydocker: anchor=host, side=right, size=45%
+dive: anchor=host, side=bottom, size=30%
+ctop: anchor=host, side=left

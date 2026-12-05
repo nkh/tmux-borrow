@@ -1,0 +1,3 @@
+# examples/advanced/members/btop.util - STUB member for the advanced layouts.
+# interactive tool - launch bare; slot is auto-assigned by tum. Refine command/args/env/cwd as needed.
+command: btop

@@ -1,0 +1,9 @@
+# examples/advanced/ops/file-explorer-viewer.layout - File explorer + viewer
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow file-explorer-viewer
+layout_id: file-explorer-viewer
+focus: host
+yazi: anchor=host, side=right, size=45%
+bat: anchor=host, side=bottom, size=30%
+ncdu: anchor=host, side=left

@@ -1,0 +1,3 @@
+# examples/advanced/members/kubectl-term.util - STUB member for the advanced layouts.
+# kubectl terminal - refine to your context/namespace; slot is auto-assigned by tum. Refine command/args/env/cwd as needed.
+command: kubectl

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# bin/tum — tmux-borrow manager (thin dispatcher, #51).
+#
+# All runtime code lives in lib/core.sh (shared helpers + the tum()
+# dispatcher) and lib/cmd/<cmd>.sh (one file per command). This file
+# resolves the library directory (source tree first, then the installed
+# lib dir), sources core + every command module, then dispatches when
+# executed directly. Safe to source: defining the functions runs nothing.
+
+set -uo pipefail
+
+# tum requires bash >= 4 (associative arrays, ${var:-}, mapfile). Bail early on
+# an older bash rather than failing with a confusing syntax error downstream.
+if (( BASH_VERSINFO[0] < 4 )); then
+  printf 'tum: bash >= 4 required (found %s). Upgrade bash or run via a modern shell.\n' "${BASH_VERSION:-unknown}" >&2
+  exit 2
+fi
+
+# repo root (for man/*.md lookups); honor an explicit override when installed.
+# Exported so tmux key-binding subshells can source this file.
+_TUM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." 2>/dev/null && pwd || printf '%s' "$PWD")"
+export _TUM_ROOT
+
+# tum version (0.10.0). Printed by `tum -V` / `tum --version` (top-level only).
+TUM_VERSION="0.10.0"
+
+
+# ─── module resolution (#51) ───────────────────────────────────────────────
+# Source tree first (running straight out of the checkout: $_TUM_ROOT/lib),
+# then the installed library directory ($PREFIX/lib/tum, reached as
+# $_TUM_ROOT/lib/tum because _TUM_ROOT resolves to $PREFIX for an installed
+# bin/tum). An explicit TUM_LIB_DIR override wins.
+if [[ -z "${_TUM_LIB_DIR:-}" ]]; then
+  if [[ -f "$_TUM_ROOT/lib/core.sh" ]]; then _TUM_LIB_DIR="$_TUM_ROOT/lib"
+  elif [[ -f "$_TUM_ROOT/lib/tum/core.sh" ]]; then _TUM_LIB_DIR="$_TUM_ROOT/lib/tum"
+  else _TUM_LIB_DIR="$_TUM_ROOT/lib/tum"; fi   # installed fallback
+fi
+export _TUM_LIB_DIR
+
+# Resolve the installed data dir for runtime helpers (tum-clip-preview,
+# tum-bindings.conf). Source tree: helpers live under $_TUM_ROOT/scripts and
+# are found directly; installed: under $PREFIX/share/tum (= $_TUM_ROOT/share/tum).
+if [[ -z "${TUM_DATA_DIR:-}" ]]; then
+  [[ -d "$_TUM_ROOT/share/tum" ]] && TUM_DATA_DIR="$_TUM_ROOT/share/tum"
+fi
+export TUM_DATA_DIR
+
+# Source the core (helpers, globals, registry, the tum() dispatcher).
+source "$_TUM_LIB_DIR/core.sh" || { printf 'tum: cannot source %s/core.sh\n' "$_TUM_LIB_DIR" >&2; exit 2; }
+
+# Source the native tree engine (used by cmd_save --window / cmd_restore; #51
+# replaced the former python scripts/tum-tree.py with this bash module).
+source "$_TUM_LIB_DIR/tree.sh" 2>/dev/null || true
+
+# Source every command module so all cmd_* are defined at source time (the
+# test suite and the TUM_IMPL=perl parity shim call cmd_* directly).
+for _tum_cmd_file in "$_TUM_LIB_DIR"/cmd/*.sh; do
+  [[ -f "$_tum_cmd_file" ]] && source "$_tum_cmd_file" || true
+done
+unset _tum_cmd_file
+
+# ─── entry: dispatch only when executed directly (safe to source) ─────────────
+# `exit $?` (not a bare `tum "$@"`) so the function's exit status becomes the
+# process exit code — without it the TUM_IMPL shim block below runs next and
+# its always-0 status masks parse errors (e.g. `tum flip --pane bad` exited 0).
+# Sourcing is unaffected: BASH_SOURCE[0] != $0 there, so this branch is skipped.
+if [[ "${BASH_SOURCE[0]:-}" == "${0:-}" ]]; then tum "$@"; exit $?; fi
+
+# ─── test-only shim hook: when TUM_IMPL=perl, override cmd_* to shell out to
+# bin/tum.pl so the test suite exercises the perl port. Sourced AFTER every
+# cmd_* is defined. A no-op in production: an installed BINDIR has no sibling
+# t/lib/, and TUM_IMPL is unset outside the test harness.
+if [[ "${TUM_IMPL:-}" == "perl" ]]; then
+  _tum_shim="${BASH_SOURCE[0]%/*}/../t/lib/perl-shim.sh"
+  [[ -f "$_tum_shim" ]] && source "$_tum_shim"
+  unset _tum_shim
+fi

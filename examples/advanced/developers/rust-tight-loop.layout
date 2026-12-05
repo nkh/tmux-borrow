@@ -1,0 +1,9 @@
+# examples/advanced/developers/rust-tight-loop.layout - Rust tight loop
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow rust-tight-loop
+layout_id: rust-tight-loop
+focus: host
+cargo-watch: anchor=host, side=right, size=40%
+lazygit: anchor=host, side=bottom, size=25%
+term: anchor=host, side=left

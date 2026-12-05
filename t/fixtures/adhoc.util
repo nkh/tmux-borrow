@@ -1,0 +1,3 @@
+# t/fixtures/adhoc.util — a utility with a fast-exiting command, for adhoc/create tests.
+command: sleep
+args: 1000

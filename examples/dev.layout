@@ -1,0 +1,22 @@
+# examples/dev.layout — the shipped developer workbench (FEAT-3).
+#
+#   tum borrow dev
+#
+# A five-pane workbench: a shell at the focus, an editor on the left, top on the
+# right, a shell anchored under top, and htop anchored on the shell. Installed
+# under the data directory ($(DATADIR)/layouts/dev.layout) by `make install`, so
+# `tum borrow dev` works on a clean install with no copy to ~/.config/tum.
+#
+# `reuse=yes` members rejoin an existing pane on a second `tum borrow dev`
+# (idempotent); the editor and htop are recreated (no durable name). Env
+# expansion: ${EDITOR:-vi} is expanded by tum at borrow time.
+#
+# Demonstrates: focus, nested anchor=<member>, reuse, ad-hoc command= members,
+# $EDITOR env expansion, and a layout useful as-is.
+
+layout_id: dev
+focus: shell
+editor: anchor=host,  side=left,   size=30%, command=${EDITOR:-vi}
+top:    anchor=host,  side=right,  size=50%, reuse=yes, command=top
+shell:  anchor=top,   side=bottom, size=50%, reuse=yes, command=bash
+htop:   anchor=shell, side=top,    size=40%, command=htop

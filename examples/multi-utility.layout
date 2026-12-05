@@ -1,0 +1,26 @@
+# examples/multi-utility.layout — a layout that borrows SEVERAL utilities at once.
+#
+# A layout is a group of utilities attached together: each member is a utility
+# name (must exist as ~/.config/tum/<name>.util) placed beside an anchor pane
+# on a given side. Borrow the whole group with:
+#
+#   tum borrow multi-utility        # or: tum borrow --new multi-utility
+#
+# For this example to work, install the three member utilities first:
+#
+#   cp examples/shell.util examples/top.util examples/logs.util ~/.config/tum/
+#
+# Members (declared in order; each attaches beside its anchor):
+#   shell  beside the host, on the right, ~50% wide   (a bash shell)
+#   top    beside the host, on the bottom, ~30% tall  (system monitor)
+#   logs   beside the host, on the left,  ~40% wide   (a log tailer)
+#
+# `focus: shell` gives the shell pane focus when the group is borrowed.
+# anchor defaults to `host` (the current pane); a member can also anchor on
+# another member (e.g. anchor=shell) to nest. size is a percentage of the anchor.
+
+layout_id: multi-utility
+focus: shell
+shell: anchor=host, side=right,  size=50%
+top:   anchor=host, side=bottom, size=30%
+logs:  anchor=host, side=left,   size=40%

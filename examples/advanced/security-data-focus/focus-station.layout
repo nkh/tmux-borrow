@@ -1,0 +1,9 @@
+# examples/advanced/security-data-focus/focus-station.layout - Focus station
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow focus-station
+layout_id: focus-station
+focus: host
+pomo: anchor=host, side=right, size=20%
+cmus: anchor=host, side=bottom, size=25%
+term: anchor=host, side=left

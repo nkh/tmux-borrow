@@ -1,0 +1,21 @@
+# examples/adhoc-layout.layout — a layout with ad-hoc (`command=`) members.
+#
+# A member line normally names a utility that exists as ~/.config/tum/<name>.util.
+# With `command=<cmd>` the member is ad-hoc: the command runs verbatim and no
+# .util file is needed (cwd and env are inherited from the host). With
+# `reuse=yes`, a hidden instance of the member's utility is brought into the
+# group instead of spawning a duplicate; if none is hidden, a fresh one is made
+# and a note is printed.
+#
+# Borrow with:   tum borrow adhoc-layout
+#
+# Members:
+#   mon    ad-hoc `htop` (or `top`), right of the host, ~50% wide
+#   clock  ad-hoc `watch -n1 date`, below the host, ~6 lines tall
+#
+# Note: a `command=` value cannot contain a comma (commas separate member attrs);
+# for a command that needs commas, write a .util and reference it by name.
+
+layout_id: adhoc-layout
+mon:    command=htop,  side=right,  size=50%
+clock:  command=watch -n1 date, side=bottom, size=6

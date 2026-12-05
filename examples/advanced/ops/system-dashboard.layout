@@ -1,0 +1,9 @@
+# examples/advanced/ops/system-dashboard.layout - System dashboard
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow system-dashboard
+layout_id: system-dashboard
+focus: host
+btop: anchor=host, side=right, size=50%
+bandwhich: anchor=host, side=bottom, size=25%
+gping: anchor=host, side=left

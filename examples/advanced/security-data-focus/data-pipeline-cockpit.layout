@@ -1,0 +1,9 @@
+# examples/advanced/security-data-focus/data-pipeline-cockpit.layout - Data pipeline cockpit
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow data-pipeline-cockpit
+layout_id: data-pipeline-cockpit
+focus: host
+watchexec: anchor=host, side=right, size=40%
+lnav: anchor=host, side=bottom, size=25%
+duckdb: anchor=host, side=left

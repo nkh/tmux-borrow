@@ -1,0 +1,9 @@
+# examples/advanced/developers/git-deep-dive.layout - Git deep-dive
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow git-deep-dive
+layout_id: git-deep-dive
+focus: host
+lazygit: anchor=host, side=right, size=50%
+tig: anchor=host, side=bottom, size=30%
+gh: anchor=host, side=left
