@@ -1,0 +1,9 @@
+# examples/advanced/writing/long-form-research.layout - Long-form research
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow long-form-research
+layout_id: long-form-research
+focus: host
+glow: anchor=host, side=right, size=40%
+rg: anchor=host, side=bottom, size=30%
+fzf: anchor=host, side=left

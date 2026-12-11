@@ -1,0 +1,9 @@
+# examples/advanced/writing/manuscript-station.layout - Manuscript station
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow manuscript-station
+layout_id: manuscript-station
+focus: host
+vale: anchor=host, side=right, size=35%
+wc-watch: anchor=host, side=bottom, size=15%
+pandoc-preview: anchor=host, side=left, size=50%

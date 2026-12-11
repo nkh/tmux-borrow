@@ -1,0 +1,9 @@
+# examples/advanced/developers/full-stack-dev.layout - Full-stack dev
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow full-stack-dev
+layout_id: full-stack-dev
+focus: host
+term: anchor=host, side=right, size=40%
+lazygit: anchor=host, side=bottom, size=25%
+logs: anchor=host, side=left

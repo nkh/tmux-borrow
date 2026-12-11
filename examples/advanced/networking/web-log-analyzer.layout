@@ -1,0 +1,9 @@
+# examples/advanced/networking/web-log-analyzer.layout - Live web-log analyzer
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow web-log-analyzer
+layout_id: web-log-analyzer
+focus: host
+goaccess: anchor=host, side=right, size=60%
+lnav: anchor=host, side=bottom, size=25%
+rg: anchor=host, side=left

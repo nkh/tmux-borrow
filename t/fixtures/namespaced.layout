@@ -1,0 +1,7 @@
+# t/fixtures/namespaced.layout — a layout that declares a namespace (dev).
+# Members borrow into the `dev:` namespace so they can be addressed as
+# `dev:editor`, `dev:term`. Used by the namespace-matching tests.
+layout_id: dev
+focus: editor
+editor: anchor=host, side=right, size=40%
+term:   anchor=host, side=bottom, size=30%

@@ -1,0 +1,9 @@
+# examples/advanced/ai-agents/agent-console.layout - Agent console
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow agent-console
+layout_id: agent-console
+focus: host
+aichat: anchor=host, side=right, size=40%
+lnav: anchor=host, side=bottom, size=25%
+term: anchor=host, side=left

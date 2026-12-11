@@ -1,0 +1,2004 @@
+#!/bin/bash
+# tprompt - prompt for named inputs, print name=value lines.
+# Standalone; tmux-optional; fzf-optional. POSIX sh + awk.
+#
+# Two spec forms:
+#   B (positional):  'name|prompt|default[|values]'   (repeatable)
+#   C (stdin):       key=value lines, blank-line separated:
+#                      name=, prompt=, default=, values=,
+#                      default-env=VAR, values-env=VAR,
+#                      secret=1, multi=1
+#
+# A leading '*' on the name marks a secret (hidden entry): '*pw|Password:'.
+# --multi makes every values-list input multi-select; C 'multi=1' is per-spec.
+# --sep <char> sets the multi-value output separator (default ',').
+# --color[=always|auto|never] colorizes the prompt label + default hint;
+#   ANSI codes in a values list are rendered in the picker and stripped from
+#   the output.
+#
+# Output: one 'name=value' line per input, in order, on stdout.
+#   With --command / --command-file: the rendered template string instead.
+# Cancel (EOF / Esc / Ctrl-C on a prompt): exit non-zero, no stdout.
+# Env: $VAR and ${VAR} expanded in default/values/prompt fields.
+#
+# Command tokens (--command):
+#   {{name}}        always emit the value (empty if unset)
+#   {{?name}}       emit the value only if non-empty
+#   {{?name flag}}  emit (flag + value) only if value non-empty
+#   {{{{            literal {{
+#
+# See man/tprompt.1 and docs/usage.md.
+
+TPROMPT_VERSION='0.8.4'
+TAB=$(printf '\t')
+# internal spec-record field separator: ASCII Unit Separator (0x1f).
+# Non-whitespace so `read` preserves empty fields (tab would coalesce them).
+TP_SEP=$(printf '\037')
+
+# color CSI sequences (display only, stderr)
+TP_C_NAME=$(printf '\033[1;36m')      # bold cyan  — prompt label
+TP_C_DEFAULT=$(printf '\033[2;33m')   # dim yellow — default hint
+TP_C_RESET=$(printf '\033[0m')
+
+# awk function: expand $VAR / ${VAR} in a string using ENVIRON.
+# Defined once as a string; reused by tp_expand and tp_parse_c.
+TP_EXPAND_AWK='function tp_xpand(s,   out,i,n,c,m,var) {
+    out=""; i=1; n=length(s)
+    while (i<=n) {
+        c=substr(s,i,1)
+        if (c=="$") {
+            if (substr(s,i+1,1)=="{") {
+                m=index(substr(s,i+2),"}")
+                if (m>0) { var=substr(s,i+2,m-1); out=out ENVIRON[var]; i=i+2+m }
+                else { out=out c; i++ }
+            } else {
+                m=substr(s,i+1)
+                if (match(m,/^[A-Za-z_][A-Za-z0-9_]*/)) { var=substr(m,RSTART,RLENGTH); out=out ENVIRON[var]; i=i+1+RLENGTH }
+                else { out=out c; i++ }
+            }
+        } else { out=out c; i++ }
+    }
+    return out
+}'
+
+tp_usage() {
+    cat <<'EOF'
+tprompt — collect named answers and print name=value lines, exports, JSON, or a filled command
+
+Usage: tprompt [options] [inline-field ...]
+
+Field definitions (one or more sources):
+  positional inline fields     name|prompt|default   or   name|prompt|default|v1,v2,...
+  --inline-specification FILE  inline format, one field per line (# comments allowed)
+  --multiline-specification FILE  key=value blocks, blank line between fields
+  --command-args FILE          same multiline field format as --multiline-specification (repeatable; for --command)
+  --command with no fields     auto-create fields from {{placeholders}}
+
+Inline field markers and tags:
+  *name     secret (typing hidden; * stripped from the output key)
+  !name     required (empty answer is an error even if a default exists)
+  qr:RE     validation regex (any | part)
+  ve:MSG    validation error message
+  rt:N / retry:N   per-field --retry count
+  lc:SPEC   per-field label-color
+  dc:SPEC   per-field default-color
+  cc:SPEC   per-field choice-color (numbered picker lines)
+  tr:0|1    per-field trim off/on
+  ml:1 / multiline   multiline field
+  sn:STR    multiline sentinel
+  multi / mu:1   multi-select on values list
+  pv:CMD    fzf preview command (any | part; fzf only)
+  file:...  on the default part: open $VISUAL/$EDITOR/vi on a temp file
+
+Answers:
+  (default)            ask on the terminal
+  --answers-from FILE  one line per field, in order; empty line = default; secrets in the file are used as written
+
+Output (pick at most one of json/env/command):
+  (default)            name=value lines on stdout
+  --json / --json-array
+  --env                export name='value' lines
+  --command STR / --command-file FILE   render {{name}}, {{?name}}, {{?name flag}}
+  --command-args FILE  same multiline format as --multiline-specification (repeatable; with --command)
+  --shell-quote        with --command: shell-quote each substituted value (printf %q)
+                       so the rendered string is safe to eval; default is raw (human review)
+
+Where prompts appear:
+  --in-shell           current process (default outside tmux)
+  --popup / --new-shell   tmux popup when available
+  --no-tmux            never use tmux
+  --width N --height N --auto-size
+
+Pickers and lists:
+  --picker fzf|numbered|CMD
+  --no-fzf
+  --multi --sep CHAR   multi-select on values lists (join with --sep; a single choice is fine)
+  --key-help
+
+Validation and input shape:
+  --validate RE --validate-error MSG --retry N
+  --trim / --no-trim
+  --multiline --sentinel STR
+
+Display:
+  --color[=always|auto|never]  colour field labels in prompts (never to disable)
+  --label-color SPEC --default-color SPEC --theme NAME
+  --header TEXT --header-file FILE
+  --default-marker FMT
+  --required-prefix STR --required-suffix STR
+                       strings (may include ANSI) wrapped around required-field prompts
+  --required-default   if --required-suffix is unset, set it to " (required)"
+  --choice-color SPEC  colour for numbered-picker choice lines (global default)
+
+Persistence:
+  --save FILE          write non-secret answers on success (secrets never saved)
+  --load FILE          reuse saved fields without asking; missing fields (including secrets) are prompted
+  --history FILE       per-field history file; Up/Down during input; Ctrl-R opens fzf; ? also picks; --history-fzf prefers fzf for ?
+  --timeout N          cancel the run after N seconds
+
+Other:
+  --error-message      print error/cancel diagnostics on stderr (default: silent, exit code only)
+  --print-spec         show normalized fields and exit
+  --completion bash    print bash completion script
+  -h / --help          this help
+  -V / --version       version string
+
+Streams: prompts on stderr; result only on stdout.
+  Cancel or error → exit 1 (130 for Ctrl-C), empty stdout.
+  By default error/cancel messages are suppressed (exit code only).
+  Pass --error-message to also print them on stderr, always prefixed with "tprompt: ".
+  Cancel includes Esc in a picker, EOF on a prompt, and Ctrl-C.
+
+Examples:
+  tprompt --no-tmux 'host|host|localhost'
+  tprompt --command 'ssh {{user}}@{{host}}' --command-args ssh.fields
+  tprompt --command 'echo {{a}} {{b}}' --command-args a.fields --command-args b.fields
+  # --command-args files use the same multiline format as --multiline-specification
+
+Details: man tprompt, man tprompt-spec-forms, docs/mdbook/
+EOF
+}
+
+# Usage / hard errors. Message is printed only when --error-message is set
+# (same contract as collection errors: default is silent + non-zero exit).
+tp_die() {
+    if [ "${TP_ERROR_MESSAGE:-0}" = 1 ]; then
+        echo "tprompt: error: $*" >&2
+    fi
+    exit 1
+}
+tp_msg_error() { echo "tprompt: error: $*" >&2; }
+tp_msg_cancel() { echo "tprompt: cancelled: $*" >&2; }
+
+# Interactive line input with readline (bash).
+# $1 = initial buffer text (may be empty)
+# $2 = optional path to a private history file (one answer per line); empty = no private hist
+# $3 = field name for fzf history widget (empty = no Ctrl-R binding)
+# $4 = plain-text prompt for read -p (no ANSI colours)
+# Guarantees restoration of the caller's HISTFILE via RETURN/EXIT traps.
+tp_read_line() {
+    local init="${1-}"
+    local priv_hist="${2-}"
+    local fname="${3-}"
+    local line
+    local old_histfile histfile
+    local had_bind=0
+
+    old_histfile=${HISTFILE-}
+    histfile=""
+
+    _tp_hist_restore() {
+        # Unbind our Ctrl-R if we set it
+        if [ "${had_bind:-0}" = 1 ]; then
+            bind -r '\C-r' 2>/dev/null || true
+        fi
+        history -c 2>/dev/null || true
+        if [ -n "${old_histfile+x}" ]; then
+            HISTFILE=$old_histfile
+        else
+            unset HISTFILE
+        fi
+        # Reload user history if the file exists
+        if [ -n "${HISTFILE:-}" ] && [ -f "$HISTFILE" ]; then
+            history -r 2>/dev/null || true
+        fi
+        [ -n "${histfile:-}" ] && [ -f "$histfile" ] && rm -f "$histfile"
+        trap - RETURN EXIT
+    }
+    trap '_tp_hist_restore' RETURN EXIT
+
+    if [ -n "$priv_hist" ] && [ -f "$priv_hist" ]; then
+        histfile=$(mktemp "${TMPDIR:-/tmp}/tp.hist.XXXXXX") || histfile=""
+        if [ -n "$histfile" ]; then
+            # most recent last so Up gets latest (bash history order)
+            cat "$priv_hist" > "$histfile" 2>/dev/null || true
+            history -c 2>/dev/null || true
+            HISTFILE=$histfile
+            history -r 2>/dev/null || true
+        fi
+    fi
+
+    # Ctrl-R: open fzf (or numbered) on the same private list, insert into readline buffer
+    if [ -n "$priv_hist" ] && [ -f "$priv_hist" ] && [ -n "$fname" ]; then
+        # shellcheck disable=SC2329
+        _tp_readline_hist_fzf() {
+            local sel list
+            list=$priv_hist
+            if [ ! -s "$list" ]; then
+                return 0
+            fi
+            if [ "${TP_HISTORY_FZF:-0}" = 1 ] && command -v fzf >/dev/null 2>&1; then
+                sel=$(fzf --prompt="history: ${fname}> " --height=40% --reverse < "$list") || sel=""
+            else
+                # fallback: use fzf if present even without flag; else skip
+                if command -v fzf >/dev/null 2>&1; then
+                    sel=$(fzf --prompt="history: ${fname}> " --height=40% --reverse < "$list") || sel=""
+                else
+                    return 0
+                fi
+            fi
+            if [ -n "$sel" ]; then
+                READLINE_LINE=$sel
+                READLINE_POINT=${#sel}
+            fi
+        }
+        # Export for bind -x
+        export -f _tp_readline_hist_fzf 2>/dev/null || true
+        # priv_hist and fname need to be visible — use env
+        export TP_RL_HIST_FILE=$priv_hist
+        export TP_RL_HIST_NAME=$fname
+        _tp_readline_hist_fzf() {
+            local sel list
+            list=${TP_RL_HIST_FILE:-}
+            [ -n "$list" ] && [ -s "$list" ] || return 0
+            if [ "${TP_NO_FZF:-0}" = 1 ]; then
+                return 0
+            fi
+            if command -v fzf >/dev/null 2>&1; then
+                sel=$(fzf --prompt="history: ${TP_RL_HIST_NAME:-field}> " --height=40% --reverse < "$list") || sel=""
+            else
+                return 0
+            fi
+            if [ -n "$sel" ]; then
+                READLINE_LINE=$sel
+                READLINE_POINT=${#sel}
+            fi
+        }
+        export -f _tp_readline_hist_fzf 2>/dev/null || true
+        bind -x '"\C-r": _tp_readline_hist_fzf' 2>/dev/null && had_bind=1 || had_bind=0
+    fi
+
+    # $4 = prompt string for readline (-p). Must be plain text (no ANSI):
+    # readline tracks cursor width from -p; printing the label ourselves
+    # and only using -e/-i lets Backspace erase the label on screen.
+    local rprompt="${4-}"
+    if [ -n "$rprompt" ] && [ -n "$init" ]; then
+        IFS= read -r -e -p "$rprompt" -i "$init" line || { _tp_hist_restore; return 1; }
+    elif [ -n "$rprompt" ]; then
+        IFS= read -r -e -p "$rprompt" line || { _tp_hist_restore; return 1; }
+    elif [ -n "$init" ]; then
+        IFS= read -r -e -i "$init" line || { _tp_hist_restore; return 1; }
+    else
+        IFS= read -r -e line || { _tp_hist_restore; return 1; }
+    fi
+    TP_VAL=$line
+    _tp_hist_restore
+    return 0
+}
+
+# Build a one-line-per-answer file for field $1 from TP_HISTORY; path on stdout
+tp_history_list_file() {
+    local fname=$1
+    local out
+    out=$(mktemp "${TMPDIR:-/tmp}/tp.hl.XXXXXX") || return 1
+    if [ -z "${TP_HISTORY:-}" ] || [ ! -f "$TP_HISTORY" ]; then
+        : > "$out"
+        printf '%s\n' "$out"
+        return 0
+    fi
+    awk -F'\t' -v n="$fname" '
+        {
+            if (index($0,"\t")>0) {
+                split($0, a, "\t"); key=a[1]; val=a[2]
+            } else {
+                eq=index($0,"="); if (eq==0) next
+                key=substr($0,1,eq-1); val=substr($0,eq+1)
+            }
+            if (key==n && val!="") print val
+        }
+    ' "$TP_HISTORY" 2>/dev/null | awk 'NF{ if (!seen[$0]++) print }' > "$out"
+    printf '%s\n' "$out"
+    return 0
+}
+
+# Secret entry: no readline; echo '*' per character. Ends on Enter. Ctrl-C/D cancel.
+tp_read_secret() {
+    local ch
+    local buf=""
+    # ensure terminal is sane for single-char reads
+    local old_stty
+    old_stty=$(stty -g 2>/dev/null) || old_stty=""
+    stty -echo -icanon min 1 time 0 2>/dev/null || stty -echo 2>/dev/null
+    while IFS= read -r -n1 ch; do
+        # Enter / newline
+        if [ -z "$ch" ] || [ "$ch" = $'\n' ] || [ "$ch" = $'\r' ]; then
+            break
+        fi
+        # Backspace / DEL
+        if [ "$ch" = $'\177' ] || [ "$ch" = $'\b' ]; then
+            if [ -n "$buf" ]; then
+                buf=${buf%?}
+                printf '\b \b' >&2
+            fi
+            continue
+        fi
+        buf+="$ch"
+        printf '*' >&2
+    done
+    [ -n "$old_stty" ] && stty "$old_stty" 2>/dev/null
+    printf '\n' >&2
+    TP_VAL=$buf
+    return 0
+}
+
+tp_have() { command -v "$1" >/dev/null 2>&1; }
+
+# Print bash completion script for tprompt.
+tp_completion_bash() {
+    cat <<'BASH_COMPLETION'
+# tprompt bash completion — eval "$(tprompt --completion bash)"
+_tprompt() {
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    opts="--in-shell --new-shell --popup --interactive --no-tmux --no-fzf --picker --multi --sep --trim --no-trim --validate --validate-error --retry --header --header-file --width --height --auto-size --json --json-array --command --command-file --command-args --inline-specification --multiline-specification --answers-from --label-color --default-color --theme --save --load --multiline --sentinel --timeout --history --history-fzf --key-help --env --error-message --shell-quote --default-marker --required-prefix --required-suffix --required-default --choice-color --color --print-spec --completion --help --version -h -V"
+
+    case "$prev" in
+        --picker)
+            COMPREPLY=( $(compgen -W "fzf numbered" -- "$cur") ); return ;;
+        --color)
+            COMPREPLY=( $(compgen -W "always auto never" -- "$cur") ); return ;;
+        --theme)
+            COMPREPLY=( $(compgen -W "default dark light high-contrast" -- "$cur") ); return ;;
+        --completion)
+            COMPREPLY=( $(compgen -W "bash" -- "$cur") ); return ;;
+        --inline-specification|--multiline-specification|--answers-from|--command-file|--command-args|--header-file|--save|--load|--history)
+            # Directory matches must end with / and not a space so completion can continue.
+            local IFS=$'\n'
+            COMPREPLY=( $(compgen -f -- "$cur") )
+            if ((${#COMPREPLY[@]} == 1)) && [[ -d ${COMPREPLY[0]} ]]; then
+                COMPREPLY[0]+=/
+                compopt -o nospace 2>/dev/null
+            fi
+            compopt -o filenames 2>/dev/null
+            return ;;
+        --sep|--validate|--validate-error|--retry|--header|--width|--height|--sentinel|--timeout|--label-color|--default-color|--default-marker|--required-prefix|--required-suffix|--choice-color|--command)
+            return ;;
+    esac
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+        return
+    fi
+}
+# -o filenames: directories get a trailing slash instead of a trailing space
+complete -o filenames -F _tprompt tprompt
+BASH_COMPLETION
+}
+
+tp_is_tty_stdin() { [ -t 0 ]; }
+
+# expand $VAR/${VAR} on stdin -> stdout
+tp_expand() { awk "$TP_EXPAND_AWK"'{print tp_xpand($0)}'; }
+
+# strip ANSI CSI sequences from stdin -> stdout (SGR and other CSI)
+tp_strip_ansi() {
+    awk 'BEGIN{e=sprintf("%c",27)} {gsub(e "\\[[0-9;]*[A-Za-z]",""); print}'
+}
+
+# join stdin lines with separator $1 -> stdout (single line, trailing newline)
+tp_join() {
+    awk -v sep="$1" 'NR>1{printf "%s",sep}{printf "%s",$0}END{printf "\n"}'
+}
+
+# save the result file ($1, name=value lines) to $2 atomically, skipping secrets
+# unless TP_SAVE_SECRETS (cross-references TP_SPEC field 5 for the secret flag).
+# ret 0 ok / 1 hard error (caller exits non-zero, no stdout).
+tp_save() {
+    resf="$1"; savef="$2"
+    case "$savef" in */*) dir="${savef%/*}" ;; *) dir="." ;; esac
+    [ -d "$dir" ] && [ -w "$dir" ] || return 1
+    tmp=$(mktemp "${savef}.tpXXXXXX") || return 1
+    if [ 0 = 1 ]; then  # secrets never saved
+        tr '\000' '\n' < "$resf" > "$tmp"
+    else
+        awk -F"$TP_SEP" '$5==1 {print $1}' "$TP_SPEC" > "$tmp.sec"
+        tr '\000' '\n' < "$resf" | awk -v sf="$tmp.sec" '
+            BEGIN { while((getline l < sf)>0) sec[l]=1; close(sf) }
+            { eq=index($0,"="); n=(eq>0?substr($0,1,eq-1):""); if (n in sec) { print "tprompt: not saving secret field "n > "/dev/stderr"; next } print }
+        ' > "$tmp"
+        rm -f "$tmp.sec"
+    fi
+    mv "$tmp" "$savef" || { rm -f "$tmp" "$tmp.sec"; return 1; }
+    return 0
+}
+
+# emit name=value lines (stdin) as JSON. $1 = "lines" (JSON Lines) or "array".
+# values are JSON-escaped (", \, and control chars \t \n \r \b \f).
+tp_json_emit() {
+    awk -v mode="$1" '
+        function esc(s,   r,i,n,c) {
+            r=""; n=length(s)
+            for (i=1; i<=n; i++) {
+                c=substr(s,i,1)
+                if (c=="\\") r=r "\\\\"
+                else if (c=="\"") r=r "\\\""
+                else if (c=="\t") r=r "\\t"
+                else if (c=="\n") r=r "\\n"
+                else if (c=="\r") r=r "\\r"
+                else if (c=="\b") r=r "\\b"
+                else if (c=="\f") r=r "\\f"
+                else r=r c
+            }
+            return r
+        }
+        BEGIN { RS="\000"; if (mode=="array") printf "["; first=1 }
+        {
+            eq=index($0,"=")
+            if (eq>0) { name=substr($0,1,eq-1); val=substr($0,eq+1) }
+            else { name=$0; val="" }
+            obj = "{\"name\":\"" esc(name) "\",\"value\":\"" esc(val) "\"}"
+            if (mode=="array") { if (!first) printf ","; first=0; printf "%s", obj }
+            else print obj
+        }
+        END { if (mode=="array") print "]" }
+    '
+}
+
+# Render a template against name=value pairs from a null-separated result file.
+# Usage: tp_render_template <template-string> <result-file>
+#
+# Token forms (scanned left-to-right, non-overlapping, no nesting):
+#   {{{{            -> literal {{
+#   {{name}}        -> value always (empty string if unset)
+#   {{?name}}       -> value only if non-empty; nothing otherwise
+#   {{?name flag}}  -> (flag + value) only if value non-empty; nothing otherwise
+#
+# "flag" is the literal text after the first space up to "}}". No extra space
+# is inserted between flag and value — write the separator into the flag
+# (e.g. "{{?since --since=}}" or "{{?port -p }}").
+#
+# Unknown names yield an empty value. Values are substituted raw (no quoting).
+tp_render_template() {
+    tmpl="$1"
+    resf="$2"
+    # Pass the template via a temp file so newlines and special chars are safe.
+    # Values arrive on stdin as null-separated name=value records.
+    _tf=$(mktemp /tmp/tp.tmpl.XXXXXX) || tp_die "mktemp failed"
+    TP_TMP="$TP_TMP $_tf"
+    # Write template; ensure the file is non-empty for awk even if tmpl is empty
+    printf '%s' "$tmpl" > "$_tf"
+    TP_TMPL_FILE="$_tf" awk '
+        BEGIN {
+            RS="\000"
+            tf = ENVIRON["TP_TMPL_FILE"]
+            tmpl = ""
+            first = 1
+            while ((getline line < tf) > 0) {
+                if (!first) tmpl = tmpl "\n"
+                tmpl = tmpl line
+                first = 0
+            }
+            close(tf)
+        }
+        {
+            eq = index($0, "=")
+            if (eq > 0) {
+                n = substr($0, 1, eq - 1)
+                v = substr($0, eq + 1)
+            } else {
+                n = $0
+                v = ""
+            }
+            if (n != "") vals[n] = v
+        }
+        END {
+            s = tmpl
+            out = ""
+            while (length(s) > 0) {
+                # literal {{ via {{{{
+                if (substr(s, 1, 4) == "{{{{") {
+                    out = out "{{"
+                    s = substr(s, 5)
+                    continue
+                }
+                # token start?
+                if (substr(s, 1, 2) != "{{") {
+                    out = out substr(s, 1, 1)
+                    s = substr(s, 2)
+                    continue
+                }
+                # find closing }}
+                rest = substr(s, 3)
+                closeidx = index(rest, "}}")
+                if (closeidx == 0) {
+                    # unmatched {{ — emit literally
+                    out = out "{{"
+                    s = rest
+                    continue
+                }
+                body = substr(rest, 1, closeidx - 1)
+                s = substr(rest, closeidx + 2)
+
+                conditional = 0
+                if (substr(body, 1, 1) == "?") {
+                    conditional = 1
+                    body = substr(body, 2)
+                }
+
+                # split name and optional flag on first space
+                sp = index(body, " ")
+                if (sp > 0) {
+                    name = substr(body, 1, sp - 1)
+                    flag = substr(body, sp + 1)
+                } else {
+                    name = body
+                    flag = ""
+                }
+
+                # validate name (empty / illegal name → emit nothing for this token)
+                if (name == "" || name !~ /^[A-Za-z_][A-Za-z0-9_]*$/) {
+                    continue
+                }
+
+                val = (name in vals) ? vals[name] : ""
+
+                if (conditional) {
+                    if (val != "") {
+                        out = out flag val
+                    }
+                    # else emit nothing
+                } else {
+                    out = out val
+                }
+            }
+            printf "%s", out
+            # always end with a newline so the rendered command is a complete line
+            if (length(out) == 0 || substr(out, length(out), 1) != "\n")
+                printf "\n"
+        }
+    ' < "$resf"
+}
+
+# single-quote a string for safe re-evaluation by sh -c (popup re-entry)
+tp_shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# resolve a color spec -> an ANSI SGR CSI (e.g. \033[1;31m); "" -> "".
+# spec: named ("bold red", "red", "bold") or raw SGR params ("1;31").
+tp_color_spec() {
+    spec="$1"
+    [ -z "$spec" ] && return
+    case "$spec" in *[a-zA-Z]*) ;; *) printf '\033[%sm' "$spec"; return ;; esac
+    params=""
+    for tok in $spec; do
+        case "$tok" in
+            bold) params="$params;1" ;; dim) params="$params;2" ;; underline) params="$params;4" ;;
+            black) params="$params;30" ;; red) params="$params;31" ;; green) params="$params;32" ;;
+            yellow) params="$params;33" ;; blue) params="$params;34" ;; magenta) params="$params;35" ;;
+            cyan) params="$params;36" ;; white) params="$params;37" ;;
+        esac
+    done
+    params="${params#;}"
+    [ -z "$params" ] && return
+    printf '\033[%sm' "$params"
+}
+
+# resolve color mode + label/default CSIs (from --label-color/--default-color/--theme).
+tp_color_resolve() {
+    case "$TP_COLOR_RESOLVED" in
+        always) TP_COLOR_ON=1 ;;
+        never)  TP_COLOR_ON=0 ;;
+        *) if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then TP_COLOR_ON=1; else TP_COLOR_ON=0; fi ;;
+    esac
+    TP_LABEL_CSI_G="$TP_C_NAME"; TP_DEFAULT_CSI_G="$TP_C_DEFAULT"
+    if [ -n "$TP_THEME" ]; then
+        case "$TP_THEME" in
+            default) ;;
+            dark) TP_LABEL_CSI_G=$(tp_color_spec "bold blue"); TP_DEFAULT_CSI_G=$(tp_color_spec "dim white") ;;
+            light) TP_LABEL_CSI_G=$(tp_color_spec "blue"); TP_DEFAULT_CSI_G=$(tp_color_spec "black") ;;
+            high-contrast) TP_LABEL_CSI_G=$(tp_color_spec "bold white"); TP_DEFAULT_CSI_G=$(tp_color_spec "bold white") ;;
+            *) tp_die "--theme must be default, dark, light, or high-contrast" ;;
+        esac
+    fi
+    [ -n "$TP_LABEL_COLOR" ] && TP_LABEL_CSI_G=$(tp_color_spec "$TP_LABEL_COLOR")
+    TP_CHOICE_CSI_G="$TP_LABEL_CSI_G"
+    [ -n "$TP_CHOICE_COLOR" ] && TP_CHOICE_CSI_G=$(tp_color_spec "$TP_CHOICE_COLOR")
+    [ -n "$TP_DEFAULT_COLOR" ] && TP_DEFAULT_CSI_G=$(tp_color_spec "$TP_DEFAULT_COLOR")
+    TP_LABEL_CSI=$TP_LABEL_CSI_G; TP_DEFAULT_CSI=$TP_DEFAULT_CSI_G
+}
+tp_color_name() {
+    if [ "$TP_COLOR_ON" = 1 ]; then printf '%s%s%s' "$TP_LABEL_CSI" "$1" "$TP_C_RESET"
+    else printf '%s' "$1"; fi
+}
+tp_color_default() {
+    if [ "$TP_COLOR_ON" = 1 ]; then printf '%s%s%s' "$TP_DEFAULT_CSI" "$1" "$TP_C_RESET"
+    else printf '%s' "$1"; fi
+}
+tp_color_choice() {
+    if [ "$TP_COLOR_ON" = 1 ]; then printf '%s%s%s' "${TP_CHOICE_CSI:-$TP_LABEL_CSI}" "$1" "$TP_C_RESET"
+    else printf '%s' "$1"; fi
+}
+
+# Apply --required-prefix / --required-suffix when the field is required.
+# $1 = prompt text, $2 = required (0|1). Echoes the (possibly decorated) text.
+# Prefix/suffix may contain ANSI codes; they are emitted as-is (caller decides
+# colour). For readline prompts, tp_rl_prompt treats the whole string as the label.
+tp_required_label() {
+    local text=$1 req=${2:-0}
+    if [ "$req" = 1 ]; then
+        printf '%s%s%s' "${TP_REQUIRED_PREFIX-}" "$text" "${TP_REQUIRED_SUFFIX-}"
+    else
+        printf '%s' "$text"
+    fi
+}
+
+# Wrap ANSI (or any non-printing) sequences for readline prompts.
+# Bytes between \001 and \002 are ignored for cursor-column accounting,
+# so colours in read -p do not break Backspace.
+tp_rl_noprint() {
+    printf '\001%s\002' "$1"
+}
+
+# Build a readline -p string: coloured label + optional [default] + ": ".
+# When colour is off, plain text only.
+tp_rl_prompt() {
+    local text=$1 def=$2
+    local out
+    if [ "$TP_COLOR_ON" = 1 ]; then
+        out="$(tp_rl_noprint "$TP_LABEL_CSI")${text}$(tp_rl_noprint "$TP_C_RESET")"
+        if [ -n "$def" ]; then
+            out="${out} [$(tp_rl_noprint "$TP_DEFAULT_CSI")${def}$(tp_rl_noprint "$TP_C_RESET")]: "
+        else
+            out="${out}: "
+        fi
+    else
+        if [ -n "$def" ]; then
+            out="${text} [${def}]: "
+        else
+            out="${text}: "
+        fi
+    fi
+    printf '%s' "$out"
+}
+
+
+# trim leading/trailing spaces and tabs from stdin -> stdout
+tp_trim_ws() { awk '{gsub(/^[ \t]+|[ \t]+$/, ""); print}'; }
+
+# resolve effective trim for a record: per-spec trim > global flag > default policy.
+# args: $1 = per-spec trim ("" | "1" | "0"), $2 = secret (0|1). echoes 1 (trim) or 0.
+tp_trim_resolve() {
+    case "$1" in 1) echo 1; return ;; 0) echo 0; return ;; esac
+    case "$TP_TRIM_GLOBAL" in 1) echo 1; return ;; 0) echo 0; return ;; esac
+    [ "$2" = 1 ] && { echo 0; return; }
+    echo 1
+}
+
+# parse a C spec on stdin -> spec records on stdout (TP_SEP-delimited, 6 fields)
+# fields: name, prompt, default, values, secret, multi
+#   secret: from a leading '*' on the name, or the `secret=` key
+#   multi:  from the `multi=` key, else the global --multi flag (MULTIG)
+tp_parse_c() {
+    awk -v SEP="$TP_SEP" -v MULTIG="$TP_MULTI" "$TP_EXPAND_AWK"'
+    BEGIN { n=p=d=v=""; rs=0; rm=""; rt=""; rr=0; rv=""; rve=""; rrt=""; rlc=""; rdc=""; rcc=""; rpv=""; ml=""; sen=""; rhist=1; ftype=""; pmode="any"; pexist="any"; proots=""; pfilter=""; pmulti=0; ppick="default"; pcmd=""; rs_set=0; rr_set=0 }
+    function flush() {
+        if (n != "") {
+            while (substr(n,1,1) == "*" || substr(n,1,1) == "!") {
+                if (substr(n,1,1) == "*") { if (!rs_set) rs = 1 }
+                else { if (!rr_set) rr = 1 }
+                n = substr(n,2)
+            }
+            m = (rm != "" ? rm : MULTIG)
+            print n SEP tp_xpand(p) SEP tp_xpand(d) SEP tp_xpand(v) SEP (rs+0) SEP (m+0) SEP rt SEP (rr+0) SEP rv SEP rve SEP rrt SEP rlc SEP rdc SEP rcc SEP rpv SEP ml SEP sen SEP (rhist+0) SEP ftype SEP pmode SEP pexist SEP proots SEP pfilter SEP (pmulti+0) SEP ppick SEP pcmd
+        }
+        n=p=d=v=""; rs=0; rm=""; rt=""; rr=0; rv=""; rve=""; rrt=""; rlc=""; rdc=""; rcc=""; rpv=""; ml=""; sen=""; rhist=1; ftype=""; pmode="any"; pexist="any"; proots=""; pfilter=""; pmulti=0; ppick="default"; pcmd=""; rs_set=0; rr_set=0
+    }
+    /^$/ { flush(); next }
+    {
+        eq=index($0,"=")
+        if (eq==0) { print "tprompt: malformed line (no =): "$0 > "/dev/stderr"; exit 2 }
+        k=substr($0,1,eq-1); val=substr($0,eq+1)
+        if (k=="name") n=val
+        else if (k=="prompt") p=val
+        else if (k=="default") d=val
+        else if (k=="values") v=val
+        else if (k=="default-env") { if (val in ENVIRON) d=ENVIRON[val] }
+        else if (k=="values-env") { if (val in ENVIRON) v=ENVIRON[val] }
+        else if (k=="secret") { rs=val; rs_set=1 }
+        else if (k=="multi") rm=val
+        else if (k=="trim") rt=val
+        else if (k=="required") { rr=val; rr_set=1 }
+        else if (k=="validate") rv=val
+        else if (k=="validate-error") rve=val
+        else if (k=="retry") rrt=val
+        else if (k=="label-color") rlc=val
+        else if (k=="default-color") rdc=val
+        else if (k=="preview") rpv=val
+        else if (k=="multiline") ml=val
+        else if (k=="sentinel") sen=val
+        else if (k=="hint") rht=val
+        else if (k=="history") rhist=val
+        else if (k=="type") ftype=val
+        else if (k=="path-mode") pmode=val
+        else if (k=="path-exist") pexist=val
+        else if (k=="path-roots") proots=val
+        else if (k=="path-filter") pfilter=val
+        else if (k=="path-multi") pmulti=val
+        else if (k=="path-picker") ppick=val
+        else if (k=="path-command") pcmd=val
+        else { print "tprompt: unknown key: "k > "/dev/stderr"; exit 2 }
+    }
+    END { flush() }
+    '
+}
+
+# numbered picker: $1=prompt, $2=values (newline-separated), $3=multi(0/1)
+# sets TP_VAL; ret 0/1 (1 = cancel).
+# single: read one index; out-of-range/non-numeric/empty/EOF => cancel.
+# multi:  read a comma-separated line; each token is an index (number in range)
+#         or a literal value; resolved values joined with TP_OUT_SEP.
+tp_pick_numbered() {
+    prompt="$1"; vals="$2"; multi="${3:-0}"
+    tf=$(mktemp /tmp/tpn.XXXXXX) || return 1
+    printf '%s\n' "$vals" > "$tf"
+    n=$(wc -l < "$tf" | tr -dc '0-9'); [ -z "$n" ] && n=0
+    echo "Choices:" >&2
+    _ci=0
+    while IFS= read -r _cline || [ -n "${_cline:-}" ]; do
+        [ -z "${_cline:-}" ] && [ -z "${_cline+x}" ] && continue
+        _ci=$((_ci + 1))
+        printf '  %d) %s
+' "$_ci" "$(tp_color_choice "$_cline")" >&2
+    done < "$tf"
+    if [ "$multi" = 1 ]; then
+        echo "Multi-select: enter indices (1-$n) and/or literal values, comma-separated. Example: 1,3 or 22,https" >&2
+        printf '%s [multi]> ' "$(tp_color_name "$prompt")" >&2
+        # ret 1 = cancel (EOF); ret 2 = empty/invalid selection (retryable)
+        if ! tp_read_line ""; then rm -f "$tf"; return 1; fi
+        line=$TP_VAL
+        if [ -z "$line" ]; then rm -f "$tf"; TP_VAL=; return 2; fi
+        TP_VAL=$(awk -v line="$line" -v n="$n" -v sep="$TP_OUT_SEP" '
+            { idx[NR] = $0 }
+            END {
+                split(line, a, ",")
+                out = ""; cnt = 0
+                for (i = 1; i in a; i++) {
+                    t = a[i]
+                    gsub(/^[ \t]+|[ \t]+$/, "", t)
+                    if (t == "") continue
+                    if (t ~ /^[0-9]+$/ && t+0 >= 1 && t+0 <= n) v = idx[t+0]
+                    else v = t
+                    if (cnt == 0) out = v; else out = out sep v
+                    cnt++
+                }
+                print out
+            }
+        ' "$tf")
+        rm -f "$tf"
+        [ -n "$TP_VAL" ] && return 0 || return 2
+    fi
+    echo "Enter a single index from 1-$n (empty Enter = no choice; Ctrl-D cancels)." >&2
+    printf '%s [1-%s]> ' "$(tp_color_name "$prompt")" "$n" >&2
+    if ! tp_read_line ""; then rm -f "$tf"; return 1; fi
+    idx=$TP_VAL
+    if [ -z "$idx" ]; then rm -f "$tf"; TP_VAL=; return 2; fi
+    case "$idx" in
+        *[!0-9]*) rm -f "$tf"; TP_VAL=; return 2 ;;
+    esac
+    if [ "$n" -gt 0 ] && [ "$idx" -ge 1 ] && [ "$idx" -le "$n" ]; then
+        TP_VAL=$(sed -n "${idx}p" "$tf")
+        rm -f "$tf"; return 0
+    fi
+    rm -f "$tf"; TP_VAL=; return 2
+}
+
+# values picker: $1=prompt, $2=values (comma-separated), $3=multi(0/1)
+# sets TP_VAL (ANSI-stripped); ret 0/1.
+tp_pick_value() {
+    prompt="$1"; raw="$2"; multi="${3:-0}"
+    vals=$(printf '%s' "$raw" | tr ',' '\n')
+    case "$TP_PICKER_RESOLVED" in
+        fzf)
+            if tp_have fzf; then
+                mf=""
+                [ "$multi" = 1 ] && mf="--multi"
+                if [ -n "$TP_PREVIEW" ]; then
+                    kh=""
+                    [ "$TP_KEY_HELP" = 1 ] && kh="tab multi / enter accept / esc cancel"
+                    hdr="$TP_HEADER"; [ -n "$kh" ] && { [ -n "$hdr" ] && hdr="$hdr | $kh" || hdr="$kh"; }
+                    sel=$(printf '%s\n' "$vals" | fzf $mf --ansi --prompt="$prompt> " --no-info --header="$hdr" --preview="$TP_PREVIEW" 2>/dev/null)
+                else
+                    kh=""
+                    [ "$TP_KEY_HELP" = 1 ] && kh="tab multi / enter accept / esc cancel"
+                    hdr="$TP_HEADER"; [ -n "$kh" ] && { [ -n "$hdr" ] && hdr="$hdr | $kh" || hdr="$kh"; }
+                    sel=$(printf '%s\n' "$vals" | fzf $mf --ansi --prompt="$prompt> " --no-info --header="$hdr" 2>/dev/null)
+                fi
+                if [ "$multi" = 1 ]; then
+                    TP_VAL=$(printf '%s\n' "$sel" | tp_join "$TP_OUT_SEP")
+                else
+                    TP_VAL="$sel"
+                fi
+                if [ -n "$TP_VAL" ]; then
+                    TP_VAL=$(printf '%s' "$TP_VAL" | tp_strip_ansi)
+                    return 0
+                fi
+                return 1
+            else
+                tp_pick_numbered "$prompt" "$vals" "$multi"
+                return $?
+            fi
+            ;;
+        numbered)
+            tp_pick_numbered "$prompt" "$vals" "$multi"
+            return $?
+            ;;
+        *)
+            TP_VAL=$(printf '%s\n' "$vals" | { $TP_PICKER_RESOLVED; } 2>/dev/null | head -n1) || return 1
+            [ -n "$TP_VAL" ] || return 1
+            TP_VAL=$(printf '%s' "$TP_VAL" | tp_strip_ansi)
+            ;;
+    esac
+}
+
+# free-text read: $1=prompt, $2=default, $3=secret(0/1), $4=required(0/1); sets TP_VAL; ret 0/1 (1 = cancel)
+# secret: hide entry (stty -echo), do not show the default in the prompt.
+# required: an empty input is left empty (default NOT applied) so the required
+# check downstream flags it; the default is otherwise the empty-answer fallback.
+# Show up to 10 prior answers for field name $1 from history file; set TP_VAL to pick or empty.
+# Uses fzf when --history-fzf and fzf exist; otherwise a numbered list on stderr.
+tp_history_pick() {
+    fname="$1"
+    [ -n "$TP_HISTORY" ] && [ -f "$TP_HISTORY" ] || return 1
+    list=$(mktemp) || return 1
+    # unique answers for this name, most recent last then reverse to most recent first
+    awk -v n="$fname" '
+        {
+            if (index($0, "\t") > 0) {
+                split($0, a, "\t"); key=a[1]; val=a[2]
+            } else {
+                eq=index($0,"="); if (eq==0) next
+                key=substr($0,1,eq-1); val=substr($0,eq+1)
+            }
+            if (key == n && val != "") { delete order[val]; order[val]=NR; vals[NR]=val; keys[NR]=val }
+        }
+        END {
+            # collect unique in order of last occurrence
+            nlines=0
+            for (i=1; i<=NR; i++) if (i in keys && order[keys[i]]==i) { nlines++; u[nlines]=keys[i] }
+            for (i=nlines; i>=1; i--) print u[i]
+        }
+    ' "$TP_HISTORY" 2>/dev/null | head -n 10 > "$list"
+    if [ ! -s "$list" ]; then rm -f "$list"; return 1; fi
+    if [ "$TP_HISTORY_FZF" = 1 ] && command -v fzf >/dev/null 2>&1; then
+        sel=$(fzf --prompt="history: $fname> " --height=40% --reverse < "$list") || sel=""
+        rm -f "$list"
+        [ -n "$sel" ] || return 1
+        TP_VAL="$sel"
+        return 0
+    fi
+    echo "history for '$fname' (Enter to cancel):" >&2
+    nl -ba -w1 -s') ' "$list" >&2
+    printf 'choose 1-%s: ' "$(wc -l < "$list" | tr -dc '0-9')" >&2
+    if ! tp_read_line ""; then idx=""; else idx=$TP_VAL; fi
+    if [ -z "$idx" ] || ! printf '%s' "$idx" | grep -Eq '^[0-9]+$'; then rm -f "$list"; return 1; fi
+    sel=$(sed -n "${idx}p" "$list")
+    rm -f "$list"
+    [ -n "$sel" ] || return 1
+    TP_VAL="$sel"
+    return 0
+}
+
+tp_format_default_marker() {
+    # TP_DEFAULT_MARKER is a printf-style string with a single %s for the default
+    _dm=${TP_DEFAULT_MARKER:-[%s]}
+    printf "$_dm" "$1"
+}
+
+tp_read_value() {
+    prompt="$1"; default="$2"; secret="${3:-0}"; required="${4:-0}"; fname="${5:-}"; use_history="${6:-1}"
+    label=$(tp_color_name "$prompt")
+    if [ "$secret" = 1 ]; then
+        printf '%s: ' "$label" >&2
+        tp_read_secret || return 1
+        if [ -z "$TP_VAL" ] && [ "$required" != 1 ]; then TP_VAL="$default"; fi
+        return 0
+    fi
+    while :; do
+        # Prompt for readline (-p). Colours use \001/\002 markers so width is correct.
+        # Default also sits in the edit buffer via -i ($1 to tp_read_line).
+        # Disable colour with --color=never (or NO_COLOR / non-TTY auto).
+        local rprompt
+        rprompt=$(tp_rl_prompt "$prompt" "$default")
+        _hfile=""
+        if [ "${use_history:-1}" = 1 ] && [ -n "$TP_HISTORY" ] && [ -n "$fname" ]; then
+            _hfile=$(tp_history_list_file "$fname") || _hfile=""
+        fi
+        if ! tp_read_line "$default" "${_hfile:-}" "$fname" "$rprompt"; then
+            [ -n "${_hfile:-}" ] && rm -f "$_hfile"
+            return 1
+        fi
+        [ -n "${_hfile:-}" ] && rm -f "$_hfile"
+        # "?" alone → pick from history for this field name (non-secret, history enabled)
+        if [ "$TP_VAL" = "?" ] && [ "${use_history:-1}" = 1 ] && [ -n "$TP_HISTORY" ] && [ -n "$fname" ]; then
+            if tp_history_pick "$fname"; then
+                default="$TP_VAL"
+                continue
+            fi
+            echo "tprompt: no history for '$fname'" >&2
+            continue
+        fi
+        break
+    done
+    if [ -z "$TP_VAL" ] && [ "$required" != 1 ]; then TP_VAL="$default"; fi
+    return 0
+}
+
+
+# Validate one path against path_* constraints. Sets TP_REASON on failure.
+tp_path_check_one() {
+    local p=$1
+    local mode=${path_mode:-any}
+    local exist=${path_exist:-any}
+    local roots=${path_roots:-}
+    local filter=${path_filter:-}
+    # expand ~
+    case "$p" in
+        "~") p=$HOME ;;
+        "~/"*) p="$HOME/${p#~/}" ;;
+    esac
+    if [ -n "$roots" ]; then
+        local ok=0 root realp realr
+        realp=$(realpath -m "$p" 2>/dev/null || python3 -c "import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))" "$p" 2>/dev/null) || realp=$p
+        IFS=',' read -r -a _roots <<< "$roots"
+        for root in ${_roots[@]+"${_roots[@]}"}; do
+            [ -z "$root" ] && continue
+            realr=$(realpath -m "$root" 2>/dev/null || python3 -c "import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))" "$root" 2>/dev/null) || realr=$root
+            case "$realp" in
+                "$realr"|"$realr"/*) ok=1; break ;;
+            esac
+        done
+        if [ "$ok" != 1 ]; then
+            TP_REASON="path not under allowed roots: $p"
+            return 1
+        fi
+    fi
+    if [ -n "$filter" ]; then
+        local base=${p##*/} matched=0 gl
+        IFS=',' read -r -a _globs <<< "$filter"
+        for gl in ${_globs[@]+"${_globs[@]}"}; do
+            [ -z "$gl" ] && continue
+            # shell glob match
+            case "$base" in
+                $gl) matched=1; break ;;
+            esac
+        done
+        if [ "$matched" != 1 ]; then
+            TP_REASON="path does not match filter ($filter): $p"
+            return 1
+        fi
+    fi
+    case "$exist" in
+        must)
+            if [ ! -e "$p" ]; then TP_REASON="path does not exist: $p"; return 1; fi
+            ;;
+        must-not|must_not)
+            if [ -e "$p" ]; then TP_REASON="path already exists: $p"; return 1; fi
+            ;;
+    esac
+    case "$mode" in
+        file)
+            if [ -e "$p" ] && [ ! -f "$p" ]; then TP_REASON="not a file: $p"; return 1; fi
+            if [ "$exist" = "must" ] && [ ! -f "$p" ]; then TP_REASON="not a file: $p"; return 1; fi
+            ;;
+        dir|directory)
+            if [ -e "$p" ] && [ ! -d "$p" ]; then TP_REASON="not a directory: $p"; return 1; fi
+            if [ "$exist" = "must" ] && [ ! -d "$p" ]; then TP_REASON="not a directory: $p"; return 1; fi
+            ;;
+    esac
+    return 0
+}
+
+tp_path_check_value() {
+    local raw=$1
+    TP_REASON=""
+    if [ -z "$raw" ]; then
+        if [ "${required:-0}" = 1 ]; then
+            TP_REASON="required field '$name' is empty"
+            return 1
+        fi
+        return 0
+    fi
+    if [ "${path_multi:-0}" = 1 ]; then
+        local part first=1
+        local IFS=${TP_OUT_SEP:-,}
+        # split on TP_OUT_SEP
+        local _save=$IFS
+        IFS=${TP_OUT_SEP:-,}
+        # shellcheck disable=SC2086
+        for part in $raw; do
+            IFS=$_save
+            part=${part#"${part%%[![:space:]]*}"}
+            part=${part%"${part##*[![:space:]]}"}
+            [ -z "$part" ] && continue
+            tp_path_check_one "$part" || return 1
+        done
+        IFS=$_save
+        return 0
+    fi
+    tp_path_check_one "$raw"
+}
+
+# External path picker: run path_command, capture stdout paths
+tp_path_external() {
+    local out
+    out=$(mktemp) || return 1
+    # shellcheck disable=SC2086
+    if ! eval "$path_command" >"$out" 2>/dev/null; then
+        rm -f "$out"
+        return 1
+    fi
+    if [ "${path_multi:-0}" = 1 ]; then
+        TP_VAL=$(tr '\n' "${TP_OUT_SEP:-,}" < "$out" | sed "s/${TP_OUT_SEP:-,}\$//")
+    else
+        TP_VAL=$(head -n1 "$out")
+    fi
+    rm -f "$out"
+    return 0
+}
+
+# Default path browse under roots with fd/find + fzf when available
+tp_path_browse() {
+    local list fzf_args=()
+    list=$(mktemp) || return 1
+    local root
+    local roots=${path_roots:-.}
+    local IFS=,
+    for root in $roots; do
+        [ -z "$root" ] && continue
+        if command -v fd >/dev/null 2>&1; then
+            local ft=()
+            case "${path_mode:-any}" in
+                file) ft=(--type f) ;;
+                dir|directory) ft=(--type d) ;;
+            esac
+            if [ -n "$path_filter" ]; then
+                local g
+                IFS=',' read -r -a _gs <<< "$path_filter"
+                for g in "${_gs[@]}"; do
+                    [ -n "$g" ] && fd "${ft[@]}" -e "${g#*.}" . "$root" 2>/dev/null >> "$list" || true
+                done
+                # if filter was complex, also plain fd
+                [ ! -s "$list" ] && fd "${ft[@]}" . "$root" 2>/dev/null >> "$list" || true
+            else
+                fd "${ft[@]}" . "$root" 2>/dev/null >> "$list" || true
+            fi
+        else
+            case "${path_mode:-any}" in
+                file) find "$root" -type f 2>/dev/null >> "$list" || true ;;
+                dir|directory) find "$root" -type d 2>/dev/null >> "$list" || true ;;
+                *) find "$root" 2>/dev/null >> "$list" || true ;;
+            esac
+        fi
+    done
+    if [ ! -s "$list" ] || ! command -v fzf >/dev/null 2>&1 || [ "${TP_NO_FZF:-0}" = 1 ]; then
+        rm -f "$list"
+        return 1  # caller falls back to typed input
+    fi
+    local mf=""
+    [ "${path_multi:-0}" = 1 ] && mf="--multi"
+    local sel
+    sel=$(fzf $mf --height=40% --reverse --prompt="${prompt:-path}> " < "$list") || sel=""
+    rm -f "$list"
+    [ -z "$sel" ] && return 1
+    if [ "${path_multi:-0}" = 1 ]; then
+        TP_VAL=$(printf '%s\n' "$sel" | paste -sd "${TP_OUT_SEP:-,}" -)
+    else
+        TP_VAL=$(printf '%s\n' "$sel" | head -n1)
+    fi
+    return 0
+}
+
+
+# check $val against required + validate (reads globals: name, required, val,
+# validate, validate_error, values, TP_VALIDATE, TP_VALIDATE_ERROR).
+# Sets TP_REASON ("" if valid). ret 0 = valid, 1 = invalid.
+tp_check_val() {
+    TP_REASON=""
+    if [ "$required" = 1 ] && [ -z "$val" ]; then
+        TP_REASON="required field '$name' is empty"; return 1
+    fi
+    eff_validate="$validate"
+    if [ -z "$eff_validate" ] && [ -n "$TP_VALIDATE" ]; then
+        if [ -z "$values" ] || [ "$values" = "-" ]; then eff_validate="$TP_VALIDATE"; fi
+    fi
+    if [ -n "$eff_validate" ] && [ -n "$val" ]; then
+        if ! printf '%s\n' "$val" | awk -v re="$eff_validate" '{exit ($0 ~ re ? 0 : 1)}' 2>/dev/null; then
+            TP_REASON="$validate_error"
+            [ -z "$TP_REASON" ] && TP_REASON="$TP_VALIDATE_ERROR"
+            [ -z "$TP_REASON" ] && TP_REASON="invalid: does not match $eff_validate"
+            return 1
+        fi
+    fi
+    if [ "${ftype:-}" = "path" ] && [ -n "$val" ]; then
+        tp_path_check_value "$val" || return 1
+    fi
+    return 0
+}
+
+# read a multi-line block from stdin until sentinel ($1, "" = EOF) or EOF.
+# sets TP_VAL (lines joined with real newlines; sentinel excluded). ret 0.
+tp_read_block() {
+    sentinel="$1"
+    block=""; first=1
+    while IFS= read -r -e ln || [ -n "$ln" ]; do
+        if [ -n "$sentinel" ] && [ "$ln" = "$sentinel" ]; then break; fi
+        if [ "$first" = 1 ]; then block="$ln"; first=0
+        else block="$block
+$ln"
+        fi
+    done
+    TP_VAL="$block"
+    return 0
+}
+
+# spawn $VISUAL/$EDITOR (or vi) on a temp file pre-filled with $1 (template);
+# read back, strip exactly one trailing newline. Sets TP_VAL. ret 0/1 (1 = unavailable).
+tp_edit() {
+    template="$1"
+    tmp=$(mktemp 2>/dev/null) || return 1
+    printf '%s' "$template" > "$tmp" 2>/dev/null
+    ed="${VISUAL:-${EDITOR:-vi}}"
+    command -v "$ed" >/dev/null 2>&1 || { rm -f "$tmp"; TP_VAL=""; return 1; }
+    "$ed" "$tmp" >/dev/null 2>&1
+    TP_VAL=$(cat "$tmp" 2>/dev/null; printf X)
+    TP_VAL="${TP_VAL%X}"
+    nl='
+'
+    case "$TP_VAL" in *"$nl") TP_VAL="${TP_VAL%"$nl"}" ;; esac
+    rm -f "$tmp"
+    return 0
+}
+
+# arm a --timeout alarm (background sleep + ALRM trap); no-op if TP_TIMEOUT <= 0.
+tp_alarm_arm() {
+    [ "${TP_TIMEOUT:-0}" -gt 0 ] 2>/dev/null || return 0
+    ( sleep "$TP_TIMEOUT" 2>/dev/null && kill -ALRM $$ 2>/dev/null ) &
+    TP_TIMEOUT_PID=$!
+    trap 'if [ "${TP_ERROR_MESSAGE:-0}" = 1 ]; then tp_msg_cancel "timed out after '"$TP_TIMEOUT"'s"; fi; exit 1' ALRM
+    trap 'kill "$TP_TIMEOUT_PID" 2>/dev/null' EXIT
+}
+
+# collect values for records in $1 (specfile) -> $2 (resfile, "" = stdout)
+# Modes:
+#   interactive — prompt on the terminal (/dev/tty when needed)
+#   answers     — read one answer per field from TP_ANSWERS_FROM (no stdin)
+tp_collect() {
+    specf="$1"; resf="$2"
+    # Answers must never go to the terminal mid-prompt (null-separated records
+    # would corrupt the display). Always accumulate in a file.
+    if [ -z "$resf" ]; then
+        resf=$(tp_mktmp) || return 1
+    fi
+    : > "$resf"
+    rc=0
+    ans_count=0
+    if [ "$TP_MODE" = answers ]; then
+        if [ "${TP_RETRY:-0}" -gt 0 ]; then
+            echo "tprompt: --retry has no effect with --answers-from" >&2
+        fi
+        # Count non-empty answer lines later for too-many check; open fd 5
+        exec 5< "$TP_ANSWERS_FROM" || {
+            if [ "${TP_ERROR_MESSAGE:-0}" = 1 ]; then
+                tp_msg_error "cannot read answers file '$TP_ANSWERS_FROM'"
+            fi
+            return 1
+        }
+        # /dev/null (char device) or a zero-length file → EOF means "use defaults"
+        # for remaining fields. A short non-empty file still errors on too-few.
+        TP_ANSWERS_EOF_IS_DEFAULT=0
+        if [ -c "$TP_ANSWERS_FROM" ] || [ ! -s "$TP_ANSWERS_FROM" ]; then
+            TP_ANSWERS_EOF_IS_DEFAULT=1
+        fi
+    fi
+    if [ -n "$TP_HEADER" ]; then
+        printf '%s\n' "$(tp_color_name "$TP_HEADER")" >&2
+    fi
+    while IFS="$TP_SEP" read -r name prompt default values secret multi trim required validate validate_error retry label_color default_color choice_color preview multiline sentinel use_history ftype path_mode path_exist path_roots path_filter path_multi path_picker path_command <&4 || [ -n "$name" ]; do
+        [ -z "$name" ] && continue
+        secret=${secret:-0}; multi=${multi:-0}; trim=${trim:-}; required=${required:-0}; validate=${validate:-}; validate_error=${validate_error:-}; retry=${retry:-}; label_color=${label_color:-}; default_color=${default_color:-}; choice_color=${choice_color:-}; preview=${preview:-}; multiline=${multiline:-}; sentinel=${sentinel:-}; use_history=${use_history:-1}
+        ftype=${ftype:-}; path_mode=${path_mode:-any}; path_exist=${path_exist:-any}; path_roots=${path_roots:-}; path_filter=${path_filter:-}; path_multi=${path_multi:-0}; path_picker=${path_picker:-default}; path_command=${path_command:-}
+        TP_LABEL_CSI=$TP_LABEL_CSI_G; TP_DEFAULT_CSI=$TP_DEFAULT_CSI_G
+        [ -n "$label_color" ] && TP_LABEL_CSI=$(tp_color_spec "$label_color")
+        [ -n "$default_color" ] && TP_DEFAULT_CSI=$(tp_color_spec "$default_color")
+        TP_CHOICE_CSI=${TP_CHOICE_CSI_G:-$TP_LABEL_CSI_G}
+        [ -n "$choice_color" ] && TP_CHOICE_CSI=$(tp_color_spec "$choice_color")
+        [ -n "$TP_CHOICE_COLOR" ] && [ -z "$choice_color" ] && TP_CHOICE_CSI=$(tp_color_spec "$TP_CHOICE_COLOR")
+        # Visual marker for required fields (optional prefix/suffix, may include ANSI)
+        prompt=$(tp_required_label "$prompt" "$required")
+        TP_PREVIEW="$preview"
+        eff_ml="$multiline"; [ -z "$eff_ml" ] && eff_ml=$TP_MULTILINE
+        eff_sentinel="$sentinel"; [ -z "$eff_sentinel" ] && eff_sentinel="$TP_SENTINEL"
+        # editor mode: default starts with file: (template = the rest)
+        editor_mode=0; template=""
+        case "$default" in
+            file:*) editor_mode=1; template="${default#file:}" ;;
+        esac
+        # --load: skip interactive prompting for fields listed in the load file
+        # (answers-from still supplies lines explicitly and can override)
+        if [ "$TP_MODE" = interactive ] && [ -n "${TP_LOADED:-}" ] && [ -f "$TP_LOADED" ] && grep -q "^${name}=" "$TP_LOADED" 2>/dev/null; then
+            val=$(awk -F= -v n="$name" '$1==n { print substr($0, index($0, "=")+1); exit }' "$TP_LOADED")
+            if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+            if ! tp_check_val; then
+                if [ -n "$resf" ]; then printf 'TPROMPT_ERROR:%s\000' "$TP_REASON" >> "$resf"
+                else tp_msg_error "$TP_REASON"; fi
+                rc=2; break
+            fi
+            val=$(printf '%s' "$val" | tp_strip_ansi)
+            printf '%s=%s\000' "$name" "$val" >> "$resf"
+            continue
+        fi
+        if [ "$TP_MODE" = interactive ]; then
+            if [ -n "$values" ] && [ "$values" != "-" ]; then
+                # Pick returns: 0=ok, 1=cancel (EOF/Esc), 2=empty/invalid selection (retryable).
+                # Cancel stops immediately. Empty/invalid and validate failures respect --retry.
+                rmax="${retry:-$TP_RETRY}"; [ -z "$rmax" ] && rmax=0
+                attempts=0; cancel=
+                while :; do
+                    tp_pick_value "$prompt" "$values" "$multi"
+                    _prc=$?
+                    if [ "$_prc" -eq 1 ]; then cancel=1; break; fi
+                    if [ "$_prc" -eq 2 ]; then
+                        val=""
+                        TP_REASON="empty or invalid selection"
+                        if [ "$required" = 1 ] || [ -n "$default" ]; then
+                            # required or has default: empty is not a hard cancel
+                            if [ -n "$default" ] && [ "$required" != 1 ]; then
+                                val="$default"
+                                if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+                                if tp_check_val; then break; fi
+                            fi
+                        else
+                            # optional, no default: treat empty as cancel
+                            cancel=1; break
+                        fi
+                    else
+                        val="$TP_VAL"
+                        if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+                        if tp_check_val; then break; fi
+                    fi
+                    if [ "$attempts" -lt "$rmax" ]; then
+                        attempts=$((attempts + 1))
+                        printf '%s; try again (%d left)\n' "$TP_REASON" "$((rmax - attempts))" >&2
+                        continue
+                    fi
+                    cancel=1; break
+                done
+                if [ -n "$cancel" ]; then rc=1; break; fi
+            elif [ "$editor_mode" = 1 ]; then
+                if ! tp_edit "$template"; then
+                    echo "tprompt: editor unavailable (set \$EDITOR or install vi)" >&2
+                    rc=1; break
+                fi
+                val="$TP_VAL"
+                if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+                if ! tp_check_val; then printf '%s\n' "$TP_REASON" >&2; rc=1; break; fi
+            elif [ "$eff_ml" = 1 ]; then
+                if [ -n "$eff_sentinel" ]; then
+                    printf '%s (end with %s):\n' "$(tp_color_name "$prompt")" "$eff_sentinel" >&2
+                else
+                    printf '%s (end with Ctrl-D):\n' "$(tp_color_name "$prompt")" >&2
+                fi
+                tp_read_block "$eff_sentinel"; val="$TP_VAL"
+                [ -z "$val" ] && val="$default"
+                if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+                if ! tp_check_val; then printf '%s\n' "$TP_REASON" >&2; rc=1; break; fi
+            else
+                rmax="${retry:-$TP_RETRY}"; [ -z "$rmax" ] && rmax=0
+                attempts=0; cancel=
+                while :; do
+                    # Path fields: optional external or fzf browse, else readline
+                    if [ "${ftype:-}" = "path" ] && [ "${secret:-0}" != 1 ]; then
+                        if [ "${path_picker:-default}" = "external" ] && [ -n "${path_command:-}" ]; then
+                            if tp_path_external; then
+                                val="$TP_VAL"
+                                if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+                                if tp_check_val; then break; fi
+                                printf '%s\n' "$TP_REASON" >&2
+                                if [ "$attempts" -lt "$rmax" ]; then attempts=$((attempts+1)); continue; fi
+                                cancel=1; break
+                            fi
+                            # external cancel → field cancel
+                            cancel=1; break
+                        elif [ "${path_picker:-default}" = "default" ] && [ -n "${path_roots:-}" ]; then
+                            if tp_path_browse; then
+                                val="$TP_VAL"
+                                if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+                                if tp_check_val; then break; fi
+                                printf '%s\n' "$TP_REASON" >&2
+                                if [ "$attempts" -lt "$rmax" ]; then attempts=$((attempts+1)); continue; fi
+                                # fall through to type-in
+                            fi
+                            # browse cancelled or unavailable: type with readline
+                        fi
+                    fi
+                    if ! tp_read_value "$prompt" "$default" "$secret" "$required" "$name" "$use_history"; then cancel=1; break; fi
+                    val="$TP_VAL"
+                    if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+                    if tp_check_val; then break; fi
+                    if [ "$attempts" -lt "$rmax" ]; then
+                        attempts=$((attempts + 1))
+                        printf '%s; try again (%d left)\n' "$TP_REASON" "$((rmax - attempts))" >&2
+                        continue
+                    fi
+                    cancel=1; break
+                done
+                if [ -n "$cancel" ]; then rc=1; break; fi
+            fi
+        else
+            # --answers-from: one answer per field from the answers file (fd 5)
+            ans_count=$((ans_count + 1))
+            if [ "$eff_ml" = 1 ]; then
+                # read lines until sentinel (or EOF if sentinel empty)
+                block=""; first=1; got_line=0
+                while IFS= read -r ln <&5; do
+                    got_line=1
+                    if [ -n "$eff_sentinel" ] && [ "$ln" = "$eff_sentinel" ]; then break; fi
+                    if [ "$first" = 1 ]; then block="$ln"; first=0
+                    else block="$block
+$ln"
+                    fi
+                done
+                if [ "$got_line" = 0 ] && [ "$first" = 1 ]; then
+                    if [ "${TP_ANSWERS_EOF_IS_DEFAULT:-0}" = 1 ]; then
+                        block=""
+                    else
+                        if [ -n "$resf" ]; then printf 'TPROMPT_ERROR:answers-from: no answer for %s (too few lines)\000' "$name" >> "$resf"
+                        else echo "tprompt: --answers-from: no answer for '$name' (too few lines)" >&2; fi
+                        rc=2; break
+                    fi
+                fi
+                val="$block"
+                [ -z "$val" ] && val="$default"
+            else
+                line=""
+                if ! IFS= read -r line <&5; then
+                    if [ "${TP_ANSWERS_EOF_IS_DEFAULT:-0}" = 1 ]; then
+                        # /dev/null or empty file: EOF → default
+                        line=""
+                    else
+                        if [ -n "$resf" ]; then printf 'TPROMPT_ERROR:answers-from: no answer for %s (too few lines)\000' "$name" >> "$resf"
+                        else echo "tprompt: --answers-from: no answer for '$name' (too few lines)" >&2; fi
+                        rc=2; break
+                    fi
+                fi
+                # empty line (or EOF-as-default) → default, unless required
+                if [ -z "$line" ]; then
+                    if [ "$required" = 1 ]; then val=""
+                    else val="$default"; fi
+                else
+                    val="$line"
+                fi
+            fi
+            if [ "$(tp_trim_resolve "$trim" "$secret")" = 1 ]; then val=$(printf '%s' "$val" | tp_trim_ws); fi
+            if ! tp_check_val; then
+                if [ -n "$resf" ]; then printf 'TPROMPT_ERROR:%s\000' "$TP_REASON" >> "$resf"
+                else echo "tprompt: $TP_REASON" >&2; fi
+                rc=2; break
+            fi
+            # empty is allowed for non-required fields (optional template tokens)
+            if [ -z "$val" ] && [ "$required" = 1 ]; then
+                if [ -n "$resf" ]; then printf 'TPROMPT_ERROR:required field %s is empty\000' "$name" >> "$resf"
+                else tp_msg_error "required field '$name' is empty"; fi
+                rc=2; break
+            fi
+        fi
+        val=$(printf '%s' "$val" | tp_strip_ansi)
+        printf '%s=%s\000' "$name" "$val" >> "$resf"
+    done 4< "$specf"
+    # too many answer lines?
+    if [ "$rc" -eq 0 ] && [ "$TP_MODE" = answers ]; then
+        extra=""
+        if IFS= read -r extra <&5; then
+            if [ "${TP_ERROR_MESSAGE:-0}" = 1 ]; then
+                tp_msg_error "--answers-from: too many lines (extra data after last field)"
+            fi
+            rc=2
+            [ -n "$resf" ] && : > "$resf"
+        fi
+        { exec 5<&-; } 2>/dev/null || true
+    elif [ "$TP_MODE" = answers ]; then
+        # Tolerate an already-closed fd 5 (error/break paths). A bare
+        # `exec 5<&- 2>/dev/null` can still abort the shell on some bash
+        # versions when the descriptor is already closed.
+        { exec 5<&-; } 2>/dev/null || true
+    fi
+    # Interactive cancel (Esc / EOF / picker abort): record a cancel marker so
+    # --error-message can surface it. rc=1 is cancel; rc=2 is hard error
+    # (already wrote TPROMPT_ERROR above).
+    if [ "$rc" -eq 1 ] && [ -n "$resf" ]; then
+        if ! awk 'BEGIN{RS="\000"} /^TPROMPT_ERROR:/{found=1; exit} END{exit !found}' "$resf" 2>/dev/null; then
+            printf 'TPROMPT_ERROR:cancelled: user cancelled\000' >> "$resf"
+        fi
+    fi
+    return $rc
+}
+
+# resolve absolute path to this script (for tmux popup re-entry)
+tp_self_path() {
+    if cand=$(command -v "$0" 2>/dev/null); then
+        case "$cand" in /*) echo "$cand"; return ;; esac
+    fi
+    case "$0" in /*) echo "$0" ;; *) echo "$(pwd)/$0" ;; esac
+}
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+TP_TMP=""
+tp_mktmp() { f=$(mktemp /tmp/tp.XXXXXX) || tp_die "mktemp failed"; TP_TMP="$TP_TMP $f"; echo "$f"; }
+trap 'stty echo 2>/dev/null; rm -f $TP_TMP' EXIT
+# Ctrl-C / TERM / HUP: treat as cancel. Print only when --error-message is set.
+trap 'stty echo 2>/dev/null; rm -f $TP_TMP; if [ "${TP_ERROR_MESSAGE:-0}" = 1 ]; then echo "tprompt: cancelled: interrupted" >&2; fi; exit 130' INT TERM HUP
+
+TP_RENDER=""; TP_PICKER=""; TP_NO_TMUX=0; TP_NO_FZF=0
+TP_MODE_OVERRIDE=""; TP_PRINT_SPEC=0
+TP_INTERNAL=0; TP_SPEC_IN=""; TP_RES_IN=""; TP_INLINE_SPEC=""; TP_MULTILINE_SPEC=""; TP_ANSWERS_FROM=""
+TP_COLOR_RESOLVED=""; TP_COLOR_ON=0; TP_MULTI=0; TP_OUT_SEP=","; TP_TRIM_GLOBAL=""; TP_VALIDATE=""; TP_VALIDATE_ERROR=""; TP_RETRY=0; TP_HEADER=""; TP_HEADER_FILE=""; TP_WIDTH=80; TP_HEIGHT=20; TP_AUTOSIZE=0; TP_JSON=0; TP_JSON_ARRAY=0; TP_LABEL_COLOR=""; TP_DEFAULT_COLOR=""; TP_THEME=""; TP_SAVE=""; TP_LOAD=""; TP_MULTILINE=0; TP_SENTINEL="."; TP_TIMEOUT=0; TP_HISTORY=""; TP_LOADED=""; TP_HISTORY_FZF=0; TP_KEY_HELP=0; TP_ENV_OUT=0; TP_DEFAULT_MARKER="[%s]"; TP_TEMPLATE=""; TP_TEMPLATE_FILE=""
+TP_ERROR_MESSAGE=0
+TP_SHELL_QUOTE=0
+TP_REQUIRED_PREFIX=""
+TP_REQUIRED_SUFFIX=""
+TP_REQUIRED_DEFAULT=0
+TP_CHOICE_COLOR=""
+TP_BSPECS=$(tp_mktmp); : > "$TP_BSPECS"
+TP_COMMAND_ARGS_LIST=$(tp_mktmp); : > "$TP_COMMAND_ARGS_LIST"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --in-shell)  TP_RENDER=in-shell ;;
+        --new-shell) TP_RENDER=new-shell ;;
+        --popup)     TP_RENDER=popup ;;
+        --no-tmux)   TP_NO_TMUX=1 ;;
+        --no-fzf)    TP_NO_FZF=1 ;;
+        --interactive) TP_MODE_OVERRIDE=interactive ;;
+        --picker) [ $# -ge 2 ] || tp_die "--picker needs an argument"; TP_PICKER="$2"; shift ;;
+        --picker=*) TP_PICKER="${1#--picker=}" ;;
+        --color) TP_COLOR_RESOLVED=always ;;
+        --color=*) TP_COLOR_RESOLVED="${1#--color=}"; case "$TP_COLOR_RESOLVED" in always|auto|never) ;; *) tp_die "--color mode must be always, auto, or never";; esac ;;
+        --multi) TP_MULTI=1 ;;
+        --trim) TP_TRIM_GLOBAL=1 ;;
+        --no-trim) TP_TRIM_GLOBAL=0 ;;
+        --sep) [ $# -ge 2 ] || tp_die "--sep needs an argument"; TP_OUT_SEP="$2"; shift ;;
+        --sep=*) TP_OUT_SEP="${1#--sep=}" ;;
+        --separator) [ $# -ge 2 ] || tp_die "--separator needs an argument"; TP_OUT_SEP="$2"; shift ;;
+        --separator=*) TP_OUT_SEP="${1#--separator=}" ;;
+        --print-spec) TP_PRINT_SPEC=1 ;;
+        --inline-specification) [ $# -ge 2 ] || tp_die "--inline-specification needs an argument"; TP_INLINE_SPEC="$2"; shift ;;
+        --inline-specification=*) TP_INLINE_SPEC="${1#--inline-specification=}"; [ -n "$TP_INLINE_SPEC" ] || tp_die "--inline-specification needs an argument" ;;
+        --multiline-specification) [ $# -ge 2 ] || tp_die "--multiline-specification needs an argument"; TP_MULTILINE_SPEC="$2"; shift ;;
+        --multiline-specification=*) TP_MULTILINE_SPEC="${1#--multiline-specification=}"; [ -n "$TP_MULTILINE_SPEC" ] || tp_die "--multiline-specification needs an argument" ;;
+        --answers-from) [ $# -ge 2 ] || tp_die "--answers-from needs an argument"; TP_ANSWERS_FROM="$2"; shift ;;
+        --answers-from=*) TP_ANSWERS_FROM="${1#--answers-from=}"; [ -n "$TP_ANSWERS_FROM" ] || tp_die "--answers-from needs an argument" ;;
+        --validate) [ $# -ge 2 ] || tp_die "--validate needs an argument"; TP_VALIDATE="$2"; shift ;;
+        --validate=*) TP_VALIDATE="${1#--validate=}" ;;
+        --validate-error) [ $# -ge 2 ] || tp_die "--validate-error needs an argument"; TP_VALIDATE_ERROR="$2"; shift ;;
+        --validate-error=*) TP_VALIDATE_ERROR="${1#--validate-error=}" ;;
+        --retry) [ $# -ge 2 ] || tp_die "--retry needs an argument"; TP_RETRY="$2"; case "$TP_RETRY" in ''|*[!0-9]*) tp_die "--retry must be a non-negative integer";; esac; shift ;;
+        --retry=*) TP_RETRY="${1#--retry=}"; case "$TP_RETRY" in ''|*[!0-9]*) tp_die "--retry must be a non-negative integer";; esac ;;
+        --header) [ $# -ge 2 ] || tp_die "--header needs an argument"; TP_HEADER="$2"; shift ;;
+        --header=*) TP_HEADER="${1#--header=}" ;;
+        --header-file) [ $# -ge 2 ] || tp_die "--header-file needs an argument"; TP_HEADER_FILE="$2"; shift ;;
+        --header-file=*) TP_HEADER_FILE="${1#--header-file=}" ;;
+        --width) [ $# -ge 2 ] || tp_die "--width needs an argument"; TP_WIDTH="$2"; case "$TP_WIDTH" in ''|*[!0-9]*) tp_die "--width must be a positive integer";; esac; shift ;;
+        --width=*) TP_WIDTH="${1#--width=}"; case "$TP_WIDTH" in ''|*[!0-9]*) tp_die "--width must be a positive integer";; esac ;;
+        --height) [ $# -ge 2 ] || tp_die "--height needs an argument"; TP_HEIGHT="$2"; case "$TP_HEIGHT" in ''|*[!0-9]*) tp_die "--height must be a positive integer";; esac; shift ;;
+        --height=*) TP_HEIGHT="${1#--height=}"; case "$TP_HEIGHT" in ''|*[!0-9]*) tp_die "--height must be a positive integer";; esac ;;
+        --auto-size) TP_AUTOSIZE=1 ;;
+        --json) TP_JSON=1 ;;
+        --json-array) TP_JSON=1; TP_JSON_ARRAY=1 ;;
+        --command) [ $# -ge 2 ] || tp_die "--command needs an argument"; TP_TEMPLATE="$2"; shift ;;
+        --command=*) TP_TEMPLATE="${1#--command=}" ;;
+        --command-file) [ $# -ge 2 ] || tp_die "--command-file needs an argument"; TP_TEMPLATE_FILE="$2"; shift ;;
+        --command-file=*) TP_TEMPLATE_FILE="${1#--command-file=}" ;;
+        --command-args) [ $# -ge 2 ] || tp_die "--command-args needs an argument"; printf '%s\n' "$2" >> "$TP_COMMAND_ARGS_LIST"; shift ;;
+        --command-args=*)
+            _ca="${1#--command-args=}"
+            [ -n "$_ca" ] || tp_die "--command-args needs an argument"
+            printf '%s\n' "$_ca" >> "$TP_COMMAND_ARGS_LIST" ;;
+        --label-color) [ $# -ge 2 ] || tp_die "--label-color needs an argument"; TP_LABEL_COLOR="$2"; shift ;;
+        --label-color=*) TP_LABEL_COLOR="${1#--label-color=}" ;;
+        --default-color) [ $# -ge 2 ] || tp_die "--default-color needs an argument"; TP_DEFAULT_COLOR="$2"; shift ;;
+        --default-color=*) TP_DEFAULT_COLOR="${1#--default-color=}" ;;
+        --theme) [ $# -ge 2 ] || tp_die "--theme needs an argument"; TP_THEME="$2"; shift ;;
+        --theme=*) TP_THEME="${1#--theme=}" ;;
+        --save) [ $# -ge 2 ] || tp_die "--save needs an argument"; TP_SAVE="$2"; shift ;;
+        --save=*) TP_SAVE="${1#--save=}" ;;
+        --load) [ $# -ge 2 ] || tp_die "--load needs an argument"; TP_LOAD="$2"; shift ;;
+        --load=*) TP_LOAD="${1#--load=}" ;;
+        --multiline) TP_MULTILINE=1 ;;
+        --sentinel) [ $# -ge 2 ] || tp_die "--sentinel needs an argument"; TP_SENTINEL="$2"; shift ;;
+        --sentinel=*) TP_SENTINEL="${1#--sentinel=}" ;;
+        --timeout) [ $# -ge 2 ] || tp_die "--timeout needs an argument"; TP_TIMEOUT="$2"; case "$TP_TIMEOUT" in ''|*[!0-9]*) tp_die "--timeout must be a positive integer";; esac; shift ;;
+        --timeout=*) TP_TIMEOUT="${1#--timeout=}"; case "$TP_TIMEOUT" in ''|*[!0-9]*) tp_die "--timeout must be a positive integer";; esac ;;
+        --history) [ $# -ge 2 ] || tp_die "--history needs an argument"; TP_HISTORY="$2"; shift ;;
+        --history=*) TP_HISTORY="${1#--history=}" ;;
+        --history-fzf) TP_HISTORY_FZF=1 ;;
+        --key-help) TP_KEY_HELP=1 ;;
+        --env) TP_ENV_OUT=1 ;;
+        --error-message) TP_ERROR_MESSAGE=1 ;;
+        --shell-quote) TP_SHELL_QUOTE=1 ;;
+        --default-marker) [ $# -ge 2 ] || tp_die "--default-marker needs an argument"; TP_DEFAULT_MARKER="$2"; shift ;;
+        --default-marker=*) TP_DEFAULT_MARKER="${1#--default-marker=}" ;;
+        --required-prefix) [ $# -ge 2 ] || tp_die "--required-prefix needs an argument"; TP_REQUIRED_PREFIX="$2"; shift ;;
+        --required-prefix=*) TP_REQUIRED_PREFIX="${1#--required-prefix=}" ;;
+        --required-suffix) [ $# -ge 2 ] || tp_die "--required-suffix needs an argument"; TP_REQUIRED_SUFFIX="$2"; shift ;;
+        --required-suffix=*) TP_REQUIRED_SUFFIX="${1#--required-suffix=}" ;;
+        --required-default) TP_REQUIRED_DEFAULT=1 ;;
+        --choice-color) [ $# -ge 2 ] || tp_die "--choice-color needs an argument"; TP_CHOICE_COLOR="$2"; shift ;;
+        --choice-color=*) TP_CHOICE_COLOR="${1#--choice-color=}" ;;
+        -h|--help) tp_usage; exit 0 ;;
+        -V|--version) echo "tprompt $TPROMPT_VERSION"; exit 0 ;;
+        --completion)
+            [ $# -ge 2 ] || tp_die "--completion needs an argument (bash)"
+            case "$2" in
+                bash) shift; tp_completion_bash; exit 0 ;;
+                *) tp_die "--completion: unsupported shell '$2' (only bash)" ;;
+            esac ;;
+        --completion=*)
+            case "${1#--completion=}" in
+                bash) tp_completion_bash; exit 0 ;;
+                *) tp_die "--completion: unsupported shell (only bash)" ;;
+            esac ;;
+        --internal-collect)
+            TP_INTERNAL=1; shift
+            [ $# -ge 1 ] || tp_die "--internal-collect needs <specfile>"; TP_SPEC_IN="$1"; shift
+            [ $# -ge 1 ] || tp_die "--internal-collect needs <resfile>"; TP_RES_IN="$1"; shift
+            break ;;
+        --) shift; while [ $# -gt 0 ]; do printf '%s\n' "$1" >> "$TP_BSPECS"; shift; done; break ;;
+        --*) tp_die "unknown option: $1" ;;
+        -*)  tp_die "unknown option: $1" ;;
+        *) printf '%s\n' "$1" >> "$TP_BSPECS" ;;
+    esac
+    shift
+done
+
+# --required-default: decorate required prompts with " (required)" unless
+# the caller already set --required-suffix explicitly.
+if [ "$TP_REQUIRED_DEFAULT" = 1 ] && [ -z "$TP_REQUIRED_SUFFIX" ]; then
+    TP_REQUIRED_SUFFIX=" (required)"
+fi
+
+# internal-collect: invoked inside a tmux popup (or directly for testing)
+if [ "$TP_INTERNAL" = 1 ]; then
+    if [ -n "$TP_ANSWERS_FROM" ]; then TP_MODE=answers
+    else TP_MODE=interactive; fi
+    if [ -z "${TP_PICKER_RESOLVED:-}" ]; then
+        if [ "$TP_NO_FZF" = 1 ]; then TP_PICKER_RESOLVED=numbered
+        elif [ -n "${TP_PICKER:-}" ]; then TP_PICKER_RESOLVED="$TP_PICKER"
+        elif tp_have fzf; then TP_PICKER_RESOLVED=fzf
+        else TP_PICKER_RESOLVED=numbered
+        fi
+    elif [ "$TP_NO_FZF" = 1 ]; then
+        TP_PICKER_RESOLVED=numbered
+    fi
+    tp_color_resolve
+    tp_alarm_arm
+    tp_collect "$TP_SPEC_IN" "$TP_RES_IN"
+    exit $?
+fi
+
+# --- --inline-specification: read inline specs from a file (mutually exclusive with positionals) ---
+if [ -n "$TP_INLINE_SPEC" ]; then
+    if [ -s "$TP_BSPECS" ]; then
+        tp_die "--inline-specification cannot be combined with positional specs"
+    fi
+    if [ -n "$TP_MULTILINE_SPEC" ]; then
+        tp_die "--inline-specification and --multiline-specification are mutually exclusive"
+    fi
+    [ -f "$TP_INLINE_SPEC" ] || tp_die "--inline-specification: file not found: $TP_INLINE_SPEC"
+    [ -r "$TP_INLINE_SPEC" ] || tp_die "--inline-specification: file not readable: $TP_INLINE_SPEC"
+    while IFS= read -r sfl || [ -n "$sfl" ]; do
+        case "$sfl" in ''|\#*) continue ;; esac
+        printf '%s\n' "$sfl" >> "$TP_BSPECS"
+    done < "$TP_INLINE_SPEC"
+    [ -s "$TP_BSPECS" ] || tp_die "--inline-specification: no specs in $TP_INLINE_SPEC"
+fi
+
+# --- --multiline-specification: read verbose specs from a file only (stdin is never used for specs) ---
+if [ -n "$TP_MULTILINE_SPEC" ]; then
+    if [ -s "$TP_BSPECS" ]; then
+        tp_die "--multiline-specification cannot be combined with inline specs (positionals or --inline-specification)"
+    fi
+    [ -f "$TP_MULTILINE_SPEC" ] || tp_die "--multiline-specification: file not found: $TP_MULTILINE_SPEC"
+    [ -r "$TP_MULTILINE_SPEC" ] || tp_die "--multiline-specification: file not readable: $TP_MULTILINE_SPEC"
+fi
+
+# --- --answers-from ---
+# Accept regular files, empty files, and character devices (e.g. /dev/null =
+# "use all defaults"). Only require that the path exists and is readable.
+if [ -n "$TP_ANSWERS_FROM" ]; then
+    [ -e "$TP_ANSWERS_FROM" ] || tp_die "--answers-from: file not found: $TP_ANSWERS_FROM"
+    [ -r "$TP_ANSWERS_FROM" ] || tp_die "--answers-from: file not readable: $TP_ANSWERS_FROM"
+fi
+
+# --- --header / --header-file ---
+if [ -n "$TP_HEADER_FILE" ]; then
+    [ -n "$TP_HEADER" ] && tp_die "--header and --header-file are mutually exclusive"
+    [ -f "$TP_HEADER_FILE" ] || tp_die "--header-file: file not found: $TP_HEADER_FILE"
+    [ -r "$TP_HEADER_FILE" ] || tp_die "--header-file: file not readable: $TP_HEADER_FILE"
+    TP_HEADER=$(cat "$TP_HEADER_FILE")
+fi
+
+# --- --json / --save are mutually exclusive ---
+if [ "$TP_JSON" = 1 ] && [ -n "$TP_SAVE" ]; then
+    tp_die "--json and --save are mutually exclusive"
+fi
+
+# --- --command / --command-file ---
+if [ -n "$TP_TEMPLATE" ] && [ -n "$TP_TEMPLATE_FILE" ]; then
+    tp_die "--command and --command-file are mutually exclusive"
+fi
+if [ -n "$TP_TEMPLATE_FILE" ]; then
+    [ -f "$TP_TEMPLATE_FILE" ] || tp_die "--template-file: file not found: $TP_TEMPLATE_FILE"
+    [ -r "$TP_TEMPLATE_FILE" ] || tp_die "--template-file: file not readable: $TP_TEMPLATE_FILE"
+    TP_TEMPLATE=$(cat "$TP_TEMPLATE_FILE")
+fi
+if [ -n "$TP_TEMPLATE" ] && [ "$TP_JSON" = 1 ]; then
+    tp_die "--command and --json are mutually exclusive"
+fi
+if [ "$TP_ENV_OUT" = 1 ] && [ "$TP_JSON" = 1 ]; then
+    tp_die "--env and --json are mutually exclusive"
+fi
+if [ "$TP_ENV_OUT" = 1 ] && [ -n "$TP_TEMPLATE" ]; then
+    tp_die "--env and --command are mutually exclusive"
+fi
+if [ "$TP_SHELL_QUOTE" = 1 ] && [ -z "$TP_TEMPLATE" ]; then
+    tp_die "--shell-quote requires --command or --command-file"
+fi
+if [ "$TP_SHELL_QUOTE" = 1 ] && [ "$TP_JSON" = 1 ]; then
+    tp_die "--shell-quote and --json are mutually exclusive"
+fi
+if [ "$TP_SHELL_QUOTE" = 1 ] && [ "$TP_ENV_OUT" = 1 ]; then
+    tp_die "--shell-quote and --env are mutually exclusive"
+fi
+
+# --- auto-specs from template tokens when no explicit specs given ---
+if [ -n "$TP_TEMPLATE" ] && [ ! -s "$TP_BSPECS" ] && [ -z "$TP_MULTILINE_SPEC" ] && [ ! -s "$TP_COMMAND_ARGS_LIST" ]; then
+    printf '%s' "$TP_TEMPLATE" | awk '
+        {
+            s = $0
+            while (length(s) > 0) {
+                if (substr(s,1,4) == "{{{{") { s = substr(s,5); continue }
+                if (substr(s,1,2) != "{{") { s = substr(s,2); continue }
+                rest = substr(s,3)
+                c = index(rest, "}}")
+                if (c == 0) break
+                body = substr(rest, 1, c-1)
+                s = substr(rest, c+2)
+                if (substr(body,1,1) == "?") body = substr(body,2)
+                sp = index(body, " ")
+                if (sp > 0) name = substr(body,1,sp-1)
+                else name = body
+                if (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && !(name in seen)) {
+                    seen[name] = 1
+                    order[++n] = name
+                }
+            }
+        }
+        END {
+            for (i = 1; i <= n; i++)
+                printf "%s|%s|\n", order[i], order[i]
+        }
+    ' >> "$TP_BSPECS"
+    [ -s "$TP_BSPECS" ] || tp_die "--command has no {{placeholders}} to prompt for"
+fi
+
+# --- source: B (argv / --inline-specification / auto-template) or C (--multiline-specification only) ---
+if [ -s "$TP_BSPECS" ]; then
+    TP_SOURCE=inline
+elif [ -n "$TP_MULTILINE_SPEC" ] || [ -s "$TP_COMMAND_ARGS_LIST" ]; then
+    TP_SOURCE=verbose
+else
+    tp_die "no specs: pass inline fields, --inline-specification, --multiline-specification, --command-args, or --command with placeholders"
+fi
+
+# --- mode: answers file, or interactive (always on the terminal) ---
+if [ -n "$TP_ANSWERS_FROM" ]; then
+    TP_MODE=answers
+elif [ -n "$TP_MODE_OVERRIDE" ]; then
+    TP_MODE=$TP_MODE_OVERRIDE
+else
+    TP_MODE=interactive
+fi
+
+# --- normalize specs -> TP_SPEC ---
+TP_SPEC=$(tp_mktmp); : > "$TP_SPEC"
+if [ "$TP_SOURCE" = inline ]; then
+    while IFS= read -r spec <&4 || [ -n "$spec" ]; do
+        [ -z "$spec" ] && continue
+        printf '%s' "$spec" | awk -v SEP="$TP_SEP" -v MULTIG="$TP_MULTI" "$TP_EXPAND_AWK"'
+            {
+                nf = split($0, f, /[|]/)
+                name=""; prompt=""; def=""; vals=""; validate=""; preview=""; usehist=1
+                ftype=""; pmode="any"; pexist="any"; proots=""; pfilter=""; pmulti=0; ppick="default"; pcmd=""
+                verror=""; rtry=""; lcol=""; dcol=""; ccol=""; trimf=""; ml=""; sent="";
+                pos = 0
+                for (i = 1; i <= nf; i++) {
+                    if (substr(f[i],1,3) == "qr:") validate = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "pv:") preview = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "ve:") verror = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "rt:") rtry = substr(f[i],4)
+                    else if (substr(f[i],1,6) == "retry:") rtry = substr(f[i],7)
+                    else if (substr(f[i],1,3) == "lc:") lcol = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "dc:") dcol = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "cc:") ccol = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "tr:") trimf = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "ml:") ml = substr(f[i],4)
+                    else if (f[i] == "multiline") ml = "1"
+                    else if (substr(f[i],1,3) == "sn:") sent = substr(f[i],4)
+                    else if (f[i] == "multi" || substr(f[i],1,3) == "mu:") {
+                        if (f[i] == "multi") pmulti = 1
+                        else pmulti = (substr(f[i],4)+0)
+                    }
+                    else if (substr(f[i],1,3) == "nh:") usehist = 0
+                    else if (substr(f[i],1,3) == "hi:") {
+                        if (substr(f[i],4) == "0") usehist = 0
+                        else usehist = 1
+                    }
+                    else if (substr(f[i],1,5) == "type:" && substr(f[i],6) == "path") { ftype="path"; pmode="any" }
+                    else if (f[i] == "pathfile") { ftype="path"; pmode="file" }
+                    else if (f[i] == "pathdir") { ftype="path"; pmode="dir" }
+                    else if (substr(f[i],1,3) == "pe:") pexist = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "pr:") proots = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "pf:") pfilter = substr(f[i],4)
+                    else if (substr(f[i],1,3) == "pc:") { ppick="external"; pcmd=substr(f[i],4) }
+                    else if (f[i] == "pathmulti") pmulti=1
+                    else {
+                        pos++
+                        if      (pos==1) name   = f[i]
+                        else if (pos==2) prompt = f[i]
+                        else if (pos==3) def    = f[i]
+                        else if (pos==4) vals   = f[i]
+                    }
+                }
+                secret=0; required=0
+                while (substr(name,1,1)=="*" || substr(name,1,1)=="!") {
+                    if (substr(name,1,1)=="*") secret=1; else required=1
+                    name = substr(name,2)
+                }
+                # multi: per-field mu:/multi wins, else global --multi
+                emulti = (pmulti+0) ? 1 : MULTIG
+                print name SEP tp_xpand(prompt) SEP tp_xpand(def) SEP tp_xpand(vals) SEP secret SEP emulti SEP trimf SEP required SEP validate SEP verror SEP rtry SEP lcol SEP dcol SEP ccol SEP preview SEP ml SEP sent SEP usehist SEP ftype SEP pmode SEP pexist SEP proots SEP pfilter SEP (pmulti+0) SEP ppick SEP pcmd
+            }
+        '
+    done 4< "$TP_BSPECS" >> "$TP_SPEC"
+else
+    if [ -n "$TP_MULTILINE_SPEC" ]; then
+        tp_parse_c < "$TP_MULTILINE_SPEC" >> "$TP_SPEC" || tp_die "malformed multiline spec in $TP_MULTILINE_SPEC"
+    fi
+fi
+
+# --- --command-args: each file is a multiline field-spec document (repeatable) ---
+if [ -s "$TP_COMMAND_ARGS_LIST" ]; then
+    while IFS= read -r _cafile || [ -n "${_cafile:-}" ]; do
+        [ -z "${_cafile:-}" ] && continue
+        [ -e "$_cafile" ] || tp_die "--command-args: file not found: $_cafile"
+        [ -r "$_cafile" ] || tp_die "--command-args: file not readable: $_cafile"
+        tp_parse_c < "$_cafile" >> "$TP_SPEC" || tp_die "malformed field spec in --command-args $_cafile"
+    done < "$TP_COMMAND_ARGS_LIST"
+fi
+[ -s "$TP_SPEC" ] || tp_die "no specs: pass inline fields, --inline-specification, --multiline-specification, --command-args, or --command with placeholders"
+
+# --- --load: fields present in the save file are not prompted again ---
+# Values from the file are used as-is. Fields absent from the file (including
+# secrets, which are never saved) are prompted normally.
+if [ -n "$TP_LOAD" ] && [ -f "$TP_LOAD" ] && [ -r "$TP_LOAD" ]; then
+    TP_LOADED="$TP_LOAD"
+    _new=$(tp_mktmp)
+    awk -F"$TP_SEP" -v OFS="$TP_SEP" '
+        NR==FNR { if ($0 ~ /^#/ || $0 == "") next; eq=index($0,"="); if (eq>0) lv[substr($0,1,eq-1)] = substr($0,eq+1); next }
+        { if ($1 in lv) $3 = lv[$1]; print }
+    ' "$TP_LOAD" "$TP_SPEC" > "$_new"
+    mv "$_new" "$TP_SPEC"
+fi
+
+# --- --history: pre-fill defaults from last answer per field name ---
+# File lines: name<TAB>answer  (also accept legacy name=value)
+if [ -n "$TP_HISTORY" ] && [ -f "$TP_HISTORY" ] && [ -r "$TP_HISTORY" ]; then
+    _new=$(tp_mktmp)
+    awk -F"$TP_SEP" -v OFS="$TP_SEP" '
+        NR==FNR {
+            if ($0 ~ /^#/ || $0 == "") next
+            if (index($0, "	") > 0) {
+                split($0, a, "	"); hv[a[1]] = a[2]
+            } else {
+                eq = index($0, "=")
+                if (eq > 0) hv[substr($0,1,eq-1)] = substr($0,eq+1)
+            }
+            next
+        }
+        {
+            uh = ($17 == "" ? 1 : $17+0)
+            if (uh != 0 && ($1 in hv)) $3 = hv[$1]
+            print
+        }
+    ' "$TP_HISTORY" "$TP_SPEC" > "$_new"
+    mv "$_new" "$TP_SPEC"
+fi
+
+[ -s "$TP_SPEC" ] || tp_die "no input specs to prompt for"
+
+# --- print-spec debug: dump normalized records (6 readable tab-separated cols), exit ---
+if [ "$TP_PRINT_SPEC" = 1 ]; then
+    awk -F"$TP_SEP" '{printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25}' "$TP_SPEC"
+    exit 0
+fi
+
+# --- resolve picker ---
+# --no-fzf always forces the numbered picker, even if --picker fzf was set
+if [ "$TP_NO_FZF" = 1 ]; then
+    TP_PICKER_RESOLVED=numbered
+elif [ -n "$TP_PICKER" ]; then
+    TP_PICKER_RESOLVED="$TP_PICKER"
+elif tp_have fzf; then
+    TP_PICKER_RESOLVED=fzf
+else
+    TP_PICKER_RESOLVED=numbered
+fi
+
+# --- resolve color ---
+tp_color_resolve
+
+# --- resolve render ---
+if [ -z "$TP_RENDER" ]; then
+    if [ "$TP_NO_TMUX" = 0 ] && [ -n "${TMUX:-}" ] && tp_have tmux; then TP_RENDER=popup; else TP_RENDER=in-shell; fi
+elif [ "$TP_RENDER" = new-shell ]; then
+    if [ "$TP_NO_TMUX" = 0 ] && [ -n "${TMUX:-}" ] && tp_have tmux; then TP_RENDER=popup; else TP_RENDER=in-shell; fi
+elif [ "$TP_RENDER" = popup ]; then
+    if [ "$TP_NO_TMUX" = 1 ]; then
+        TP_RENDER=in-shell   # user opted out of tmux; silent fallback
+    elif [ -z "${TMUX:-}" ] || ! tp_have tmux; then
+        echo "tprompt: tmux unavailable; falling back to --in-shell" >&2
+        TP_RENDER=in-shell
+    fi
+fi
+
+# --- collect into TP_RES, then interpret (so cancel/error emit no stdout) ---
+TP_RES=$(tp_mktmp); : > "$TP_RES"
+if [ "$TP_RENDER" = popup ]; then
+    TP_SELF=$(tp_self_path)
+    color_arg=""
+    [ -n "$TP_COLOR_RESOLVED" ] && color_arg="--color=$TP_COLOR_RESOLVED"
+    label_color_arg=""
+    [ -n "$TP_LABEL_COLOR" ] && label_color_arg="--label-color $(tp_shell_quote "$TP_LABEL_COLOR")"
+    default_color_arg=""
+    [ -n "$TP_DEFAULT_COLOR" ] && default_color_arg="--default-color $(tp_shell_quote "$TP_DEFAULT_COLOR")"
+    theme_arg=""
+    [ -n "$TP_THEME" ] && theme_arg="--theme $(tp_shell_quote "$TP_THEME")"
+    sep_arg="--sep $(tp_shell_quote "$TP_OUT_SEP")"
+    trim_arg=""
+    [ "$TP_TRIM_GLOBAL" = 1 ] && trim_arg="--trim"
+    [ "$TP_TRIM_GLOBAL" = 0 ] && trim_arg="--no-trim"
+    validate_arg=""
+    [ -n "$TP_VALIDATE" ] && validate_arg="--validate $(tp_shell_quote "$TP_VALIDATE")"
+    validate_err_arg=""
+    [ -n "$TP_VALIDATE_ERROR" ] && validate_err_arg="--validate-error $(tp_shell_quote "$TP_VALIDATE_ERROR")"
+    retry_arg=""
+    [ "${TP_RETRY:-0}" -gt 0 ] && retry_arg="--retry $TP_RETRY"
+    header_arg=""
+    [ -n "$TP_HEADER" ] && header_arg="--header $(tp_shell_quote "$TP_HEADER")"
+    ml_arg=""
+    [ "$TP_MULTILINE" = 1 ] && ml_arg="--multiline"
+    sentinel_arg=""
+    if [ -n "$TP_SENTINEL" ] && [ "$TP_SENTINEL" != "." ]; then sentinel_arg="--sentinel $(tp_shell_quote "$TP_SENTINEL")"; fi
+    timeout_arg=""
+    [ "${TP_TIMEOUT:-0}" -gt 0 ] && timeout_arg="--timeout $TP_TIMEOUT"
+    if [ "$TP_AUTOSIZE" = 1 ]; then
+        tw=80; th=24
+        if tp_have tput; then tw=$(tput cols 2>/dev/null || echo 80); th=$(tput lines 2>/dev/null || echo 24); fi
+        dims=$(awk -F"$TP_SEP" '{ p=length($2); d=length($3); mv=0; n=split($4,va,","); for(i=1;i<=n;i++) if(length(va[i])>mv) mv=length(va[i]); w=p+d+mv+10; if(w>maxw)maxw=w; cnt++ } END { if(maxw==0)maxw=40; print maxw, cnt+6 }' "$TP_SPEC")
+        aw=$(printf '%s' "$dims" | awk '{print $1}')
+        ah=$(printf '%s' "$dims" | awk '{print $2}')
+        [ "$aw" -gt "$tw" ] 2>/dev/null && aw=$tw
+        [ "$ah" -gt "$th" ] 2>/dev/null && ah=$th
+        TP_WIDTH=$aw; TP_HEIGHT=$ah
+    fi
+    tmux display-popup -E -w "$TP_WIDTH" -h "$TP_HEIGHT" \
+        "$TP_SELF --picker $TP_PICKER_RESOLVED $sep_arg $color_arg $label_color_arg $default_color_arg $theme_arg $trim_arg $validate_arg $validate_err_arg $retry_arg $header_arg $ml_arg $sentinel_arg $timeout_arg --internal-collect $TP_SPEC $TP_RES" 2>/dev/null
+else
+    tp_alarm_arm
+    tp_collect "$TP_SPEC" "$TP_RES"
+fi
+
+# --- interpret result file ---
+N=$(grep -c . "$TP_SPEC" 2>/dev/null); [ -z "$N" ] && N=0
+if m=$(awk 'BEGIN{RS="\000"} /^TPROMPT_ERROR:/{print; exit}' "$TP_RES" 2>/dev/null) && [ -n "$m" ]; then
+    _msg=${m#TPROMPT_ERROR:}
+    if [ "${TP_ERROR_MESSAGE:-0}" = 1 ]; then
+        case "$_msg" in
+            timed\ out*|cancelled:*|user\ abort*) tp_msg_cancel "${_msg#cancelled: }" ;;
+            *) tp_msg_error "$_msg" ;;
+        esac
+    fi
+    exit 1
+elif [ "$(tr -cd '\000' < "$TP_RES" 2>/dev/null | wc -c | tr -dc '0-9')" -eq "$N" ] && [ "$N" -gt 0 ]; then
+    if [ -n "$TP_SAVE" ]; then
+        if ! tp_save "$TP_RES" "$TP_SAVE"; then
+            echo "tprompt: cannot write save file '$TP_SAVE'" >&2
+            exit 1
+        fi
+    fi
+    if [ -n "$TP_HISTORY" ]; then
+        # Always skip secrets. Format: name<TAB>answer
+        _hs=$(mktemp 2>/dev/null) || _hs=""
+        if [ -n "$_hs" ]; then
+            awk -F"$TP_SEP" '$5==1 {print $1}' "$TP_SPEC" > "$_hs.sec"
+            tr '\000' '\n' < "$TP_RES" | awk -v sf="$_hs.sec" '
+                BEGIN { while ((getline l < sf) > 0) sec[l]=1; close(sf) }
+                {
+                    eq = index($0, "=")
+                    if (eq == 0) next
+                    n = substr($0, 1, eq-1)
+                    v = substr($0, eq+1)
+                    if (n in sec) next
+                    print n "	" v
+                }
+            ' >> "$TP_HISTORY" 2>/dev/null
+            rm -f "$_hs" "$_hs.sec"
+        fi
+    fi
+    if [ -n "$TP_TEMPLATE" ]; then
+        if [ "$TP_SHELL_QUOTE" = 1 ]; then
+            # Quote every value with printf %q so the rendered command is safe to eval.
+            # Empty values stay empty (optional tokens still drop correctly).
+            # NUL-separated records: printf interprets \000 in the format string as a null byte.
+            _qres=$(tp_mktmp)
+            : > "$_qres"
+            while IFS= read -r -d '' line || [ -n "${line:-}" ]; do
+                [ -z "${line:-}" ] && continue
+                n=${line%%=*}
+                v=${line#*=}
+                if [ -n "$v" ]; then
+                    vq=$(printf '%q' "$v")
+                else
+                    vq=
+                fi
+                printf '%s=%s\000' "$n" "$vq" >> "$_qres"
+            done < "$TP_RES"
+            tp_render_template "$TP_TEMPLATE" "$_qres"
+        else
+            tp_render_template "$TP_TEMPLATE" "$TP_RES"
+        fi
+    elif [ "$TP_ENV_OUT" = 1 ]; then
+        # shell-safe: export name='value'
+        tr '\000' '\n' < "$TP_RES" | while IFS= read -r line || [ -n "$line" ]; do
+            [ -z "$line" ] && continue
+            n=${line%%=*}
+            v=${line#*=}
+            vq=$(printf '%s' "$v" | sed "s/'/'\\''/g")
+            printf "export %s='%s'\n" "$n" "$vq"
+        done
+    elif [ "$TP_JSON" = 1 ]; then
+        if [ "$TP_JSON_ARRAY" = 1 ]; then tp_json_emit array < "$TP_RES"
+        else tp_json_emit lines < "$TP_RES"; fi
+    else
+        tr '\000' '\n' < "$TP_RES"
+    fi
+    exit 0
+else
+    # cancel / incomplete result: no stdout, non-zero exit
+    if [ "${TP_ERROR_MESSAGE:-0}" = 1 ]; then
+        tp_msg_cancel "user cancelled"
+    fi
+    exit 1
+fi

@@ -1,0 +1,9 @@
+# examples/advanced/ops/disk-forensics.layout - Disk forensics
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow disk-forensics
+layout_id: disk-forensics
+focus: host
+ncdu: anchor=host, side=right, size=45%
+dust: anchor=host, side=bottom, size=30%
+duf: anchor=host, side=left

@@ -1,0 +1,9 @@
+# examples/advanced/database/redis-inspector.layout - Redis inspector
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow redis-inspector
+layout_id: redis-inspector
+focus: host
+iredis: anchor=host, side=right, size=50%
+term: anchor=host, side=bottom, size=25%
+rg: anchor=host, side=left

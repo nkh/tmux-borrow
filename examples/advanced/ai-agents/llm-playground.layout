@@ -1,0 +1,9 @@
+# examples/advanced/ai-agents/llm-playground.layout - LLM playground
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow llm-playground
+layout_id: llm-playground
+focus: host
+aichat: anchor=host, side=right, size=45%
+oterm: anchor=host, side=bottom, size=30%
+rg: anchor=host, side=left

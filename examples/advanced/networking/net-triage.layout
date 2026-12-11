@@ -1,0 +1,9 @@
+# examples/advanced/networking/net-triage.layout - Network triage
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow net-triage
+layout_id: net-triage
+focus: host
+mtr: anchor=host, side=right, size=40%
+dig: anchor=host, side=bottom, size=25%
+bandwhich: anchor=host, side=left, size=35%

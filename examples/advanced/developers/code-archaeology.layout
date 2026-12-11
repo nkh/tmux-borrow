@@ -1,0 +1,9 @@
+# examples/advanced/developers/code-archaeology.layout - Code archaeology
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow code-archaeology
+layout_id: code-archaeology
+focus: host
+rg: anchor=host, side=right, size=40%
+tig: anchor=host, side=bottom, size=30%
+bat: anchor=host, side=left

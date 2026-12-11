@@ -1,0 +1,5 @@
+# t/fixtures/basic.util — a minimal, always-alive utility for the test suite.
+# `sleep 1000` keeps the pane alive; slot 1 is the declared flip slot.
+command: sleep
+args: 1000
+slot: 1

@@ -1,0 +1,4 @@
+# examples/shell.util — member of examples/multi-utility.layout.
+# A plain bash shell beside the host. Borrow alone: tum borrow shell
+command: bash
+slot: s

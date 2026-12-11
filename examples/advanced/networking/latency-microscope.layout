@@ -1,0 +1,9 @@
+# examples/advanced/networking/latency-microscope.layout - Latency microscope
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow latency-microscope
+layout_id: latency-microscope
+focus: host
+gping: anchor=host, side=right, size=40%
+httping: anchor=host, side=bottom, size=20%
+mtr: anchor=host, side=left, size=40%

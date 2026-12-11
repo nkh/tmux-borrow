@@ -1,0 +1,9 @@
+# examples/advanced/ops/k8s-control.layout - Kubernetes control
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow k8s-control
+layout_id: k8s-control
+focus: host
+k9s: anchor=host, side=right, size=50%
+stern: anchor=host, side=bottom, size=25%
+kubectl-term: anchor=host, side=left

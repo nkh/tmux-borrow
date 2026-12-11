@@ -1,0 +1,7 @@
+# examples/logs.util — member of examples/multi-utility.layout.
+# A log tailer beside the host. Borrow alone: tum borrow logs
+# Adjust the path to a log that exists on your system (/var/log/messages on RHEL,
+# /var/log/syslog on Debian, ~/project.log for a project, etc.).
+command: tail
+args: -n 200 -f /var/log/syslog
+slot: l

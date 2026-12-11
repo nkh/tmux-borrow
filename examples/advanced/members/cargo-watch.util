@@ -1,0 +1,4 @@
+# examples/advanced/members/cargo-watch.util - STUB member for the advanced layouts.
+# cargo watcher - runs `cargo watch -x test`; slot is auto-assigned by tum. Refine command/args/env/cwd as needed.
+command: cargo-watch
+args: watch -x test

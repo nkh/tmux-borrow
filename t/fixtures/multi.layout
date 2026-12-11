@@ -1,0 +1,8 @@
+# t/fixtures/multi.layout — a multi-member layout (editor + term + logs).
+# anchor=host members attach beside the host; term and logs anchor on earlier
+# members. Used by the layout-borrow / focus tests.
+layout_id: multi
+focus: editor
+editor: anchor=host, side=right, size=40%
+term:   anchor=host, side=bottom, size=30%
+logs:   anchor=term, side=bottom, size=30%

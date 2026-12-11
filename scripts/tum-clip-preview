@@ -1,0 +1,39 @@
+#!/usr/bin/env perl
+# tum-clip-preview — clip captured tmux pane text to the fzf preview area,
+# ANSI-aware. Reads FZF_PREVIEW_LINES / FZF_PREVIEW_COLUMNS (set by fzf at
+# preview time) and keeps that many visible rows and visible columns. Colour
+# codes (SGR escapes) do NOT count toward width and survive the cut, so a line
+# coloured end to end is cut on a visible-column boundary without breaking the
+# colour or shifting the text after it. PICK-3.
+#
+# Input: captured pane text on stdin (capture-pane -p -J -e). Output: the
+# clipped text on stdout. Used by the bash and perl picker preview templates.
+use strict;
+use warnings;
+use utf8;
+binmode(STDIN,  ":encoding(UTF-8)");
+binmode(STDOUT, ":encoding(UTF-8)");
+
+my $L = $ENV{FZF_PREVIEW_LINES}   || 60;
+my $C = $ENV{FZF_PREVIEW_COLUMNS} || 80;
+$L = int($L); $C = int($C);
+$L = 6  if $L < 1;
+$C = 20 if $C < 1;
+
+my $n = 0;
+while (defined(my $line = <STDIN>)) {
+  last if $n >= $L;
+  $n++;
+  chomp $line;
+  my $out = "";
+  my $w = 0;
+  while (length($line)) {
+    # Keep any SGR colour escape verbatim; it carries no visible width.
+    if ($line =~ s/^(\e\[[0-9;]*[A-Za-z])//) { $out .= $1; next; }
+    last if $w >= $C;                 # visible-column cap reached
+    # One visible character (UTF-8-aware: . matches one char under utf8).
+    if ($line =~ s/^(.)//s) { $out .= $1; $w++; }
+    else { last; }
+  }
+  print "$out\n";
+}

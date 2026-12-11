@@ -1,0 +1,9 @@
+# examples/advanced/ai-agents/agent-observatory.layout - Agent observatory
+# One-time install of member stubs, then borrow by name:
+#   cp examples/advanced/members/*.util ~/.config/tum/
+#   tum borrow agent-observatory
+layout_id: agent-observatory
+focus: host
+lnav: anchor=host, side=right, size=40%
+bandwhich: anchor=host, side=bottom, size=25%
+htop: anchor=host, side=left

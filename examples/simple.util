@@ -1,0 +1,9 @@
+# examples/simple.util — a minimal utility: just a command is required.
+# slot: is an OPTIONAL preferred flip-key hint — tum honors it only if that key
+# is free, otherwise it auto-allocates a free one (1-9,0,a-z). So you can drop
+# the slot: line entirely and tum picks a key for you. Everything else is
+# optional too and defaults sensibly.
+# Borrow it with:   tum borrow simple
+
+command: htop
+slot: 1
