@@ -31,4 +31,18 @@ Every layout in this book is drawn as an ASCII diagram, not a screenshot. tmux i
 | 11 | MCP: an AI that arranges your panes | A Model Context Protocol surface an AI agent reads to assemble layouts for you. |
 | 12 | Cheat sheet and reference map | A dense one-pager plus a goal-to-command-to-chapter index back to the manpages. |
 
-Chapters 1, 2, 3, and 8 are written and linked above. The rest are forthcoming; the [outline](outline.md) sketches what each will cover so you can see the shape of the whole book now.
+Chapters 1, 2, 3, and 8 are written and linked above. The rest are forthcoming; the [outline](outline.md) sketches what each will cover so you can see the shape of the whole book now. The mdbook sidebar shows all twelve chapters plus the appendices; the unwritten ones render as short stubs pinned to the outline, so the full shape is browsable, not just promised.
+
+## Reading it as a book
+
+This directory is a real [mdbook](https://rust-lang.github.io/mdBook/). From the repo root:
+
+```
+make book          # one-shot HTML build -> docs/book/book/index.html
+make book-serve    # live-reload dev server at http://localhost:3000
+make book-show     # headless box: build + background server on 0.0.0.0:3000
+make book-check    # CI: fail if the stubs drifted from outline.md
+```
+
+`make book` fetches the `mdbook` binary to `tools/mdbook/` on first use if it is not on PATH. The generated stubs for forthcoming chapters come from `scripts/gen-book-stubs.sh` — never hand-edit them; edit [outline.md](outline.md) (or write the chapter, replacing its stub).
+

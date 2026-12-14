@@ -73,7 +73,7 @@ _tum_complete() {
     save)          opts="--json -j -o --window -h --help" ;;
     select)        opts="--picker -P --popup-size -h --help" ;;
     check)         opts="--cleanup --dead -h --help" ;;
-    bindings)      opts="--popup -p --list --popup-size -h --help" ;;
+    bindings)      opts="--popup -p --reference -r --list --popup-size -h --help" ;;
     help)          opts="-h --help" ;;
     install)       opts="--type -h --help" ;;
     list)          opts="--type -h --help" ;;

@@ -10,16 +10,56 @@ header: tmux-borrow Manual
 
 ## SYNOPSIS
 
-`source-file ~/.config/tmux/tum-bindings.conf`
+`tum-register-bindings` — register (all of it, a copy, or your own file)
+
+`source-file ~/.config/tum/tum-bindings.conf` — the manual equivalent
 
 ## DESCRIPTION
 
 A shortcut-driven way to drive every **tum**(1) command, grouped so it is
 memorizable. The keymap is a thin layer over the CLI: every binding shells
 out to the same `tum` commands scripts use, so the keymap and the CLI can
-never drift apart. The bindings ship as a single static file,
-`tum-bindings.conf`, that you source from your `tmux.conf`; to remap a key
-you edit that file directly. There is no generator and no per-key option.
+never drift apart.
+
+**Suggested vs. registered.** The bindings ship as a single static file,
+`tum-bindings.conf` — the project's *suggested* keymap: complete, every
+verb bound, big. Nothing in it is live until you register it, because not
+everyone wants all of it, and not at those exact keys. The normal way to
+register is **tum-register-bindings** (installed next to `tum`):
+
+```
+tum-register-bindings              # menu: take defaults / copy & edit / own file
+tum-register-bindings --defaults   # the shipped keymap as-is
+tum-register-bindings --copy       # copy to ~/.config/tum/, open in $EDITOR,
+                                  #   cut and rekey, then register the copy
+tum-register-bindings --file F     # a keymap file you already have
+tum-register-bindings --unregister # remove every tum binding from this server
+```
+
+Registration is `tmux source-file`: immediate, this server only, reversible
+with `--unregister`. The manual equivalent, if you prefer no script:
+
+```
+# try it on the running server right now:
+tmux source-file ~/.config/tum/tum-bindings.conf
+# make it permanent (in ~/.config/tmux/tmux.conf or ~/.tmux.conf):
+source-file ~/.config/tum/tum-bindings.conf
+```
+
+After registering, `tum bindings` lists what is *really registered on this
+server* (live, from `tmux list-keys`); `tum bindings --reference` lists
+what the project suggests. The two differ on purpose, and that is correct.
+
+Install puts the file at `$(PREFIX)/share/tum/tum-bindings.conf` (`make
+install`); copy or symlink it to `~/.config/tum/` first if that is where
+you would rather keep it. Every binding runs bare `tum`, so the `tum`
+binary must be on PATH inside tmux (`$(PREFIX)/bin` after `make install`,
+or symlink `bin/tum` somewhere on PATH when running from a checkout). To
+remap a key, edit `scripts/gen-bindings.sh` (the keymap definition) — or
+`scripts/tum-bindings.tsv` (the listing descriptions) — and regenerate
+with `make bindings`; never hand-edit the generated `.conf`. For a
+personal subset, do not edit the generated file at all: copy it (the
+`--copy` flow), cut it down, and register the copy.
 
 The design goals, in priority order:
 
@@ -247,8 +287,6 @@ Below is the shape of `tum-bindings.conf`. The file is GENERATED from
 edit the `.conf` by hand; edit the `.tsv` and regenerate.
 
 ```sh
-# tmux-borrow key bindings -- edit this file to remap keys.
-
 # 1. Flip-flop: bound directly to H in the prefix table,
 #    and again under the t leader so it works from either entry path.
 bind-key -T prefix H switch-client -T tum-flip
@@ -364,10 +402,11 @@ foreground process).
 The shipped file uses **auto-return**: each leaf fires and returns you to
 `root`, so a second tum action needs another entry keystroke. This is the
 safe default. If you chain several tum actions and want **sticky** entry
-(leaves fire but you stay in `tum-root` until `Esc`/`q`), edit
-`tum-bindings.conf`: change the trailing `switch-client -T root` on each
-leaf to `switch-client -T tum-root`. The tradeoff is the usual modal risk
-— a fumbled key leaves you "in tum mode" until `Esc`.
+(leaves fire but you stay in `tum-root` until `Esc`/`q`), change the
+trailing `switch-client -T root` on each leaf to
+`switch-client -T tum-root` — in `scripts/gen-bindings.sh` (the `leaf`/`sub`
+helper bodies), then `make bindings` and re-source. The tradeoff is the
+usual modal risk — a fumbled key leaves you "in tum mode" until `Esc`.
 
 ## MEMORIZATION GUIDE
 

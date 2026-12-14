@@ -64,9 +64,10 @@ assert_eq 0 "$rc" "A7: empty ls exits 0"
 assert_eq "" "$out" "A7: empty ls is silent (no '(no managed panes)')"
 
 # --- B. picker-cancel cases: the menu may print, but "cancelled" must NOT ----
-# bindings is read-only (a stdout list; --popup is a display-popup reminder) —
-# it never picks, so there is no "cancel". It always succeeds (rc 0), is silent
-# on stderr, and lists the bindings (from tum-bindings.conf).
+# bindings is read-only (a live stdout list; --popup is a display-popup
+# reminder) — it never picks, so there is no "cancel". It always succeeds
+# (rc 0), is silent on stderr, and lists what is registered on this server.
+"$HERE/../scripts/tum-register-bindings" --defaults >/dev/null 2>&1
 err="$(cmd_bindings 2>&1 >/dev/null)"; rc=$?
 assert_eq 0 "$rc" "B2: bindings (read-only) exits 0"
 assert_eq "" "$err" "B2: bindings is silent on stderr"

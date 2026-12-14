@@ -4,7 +4,7 @@ Design and reference documents for the project (prose, not code).
 
 ## Where to start
 
-- **New to tum?** Start with **`design-overview.md`** — the one-page orientation to what tum is and how its commands work. Then `getting-acquainted.md` for the long-form guide.
+- **New to tum?** Start with **`design-overview.md`** — the one-page orientation to what tum is and how its commands work. Then `getting-acquainted.md` for the long-form guide. Prefer a book that builds up technique chapter by chapter? **`book/`** is the guided tour (`make book-serve` from the repo root reads it in your browser; chapters 1–3 and 8 are written, the rest are stubs pinned to `book/outline.md`).
 - **Changing the code?** Read **`architecture.md`** — the block-level structure and the in-depth maintainer guide.
 - **"What exactly does tum do?"** **`requirements.md`** is the canonical spec, written to match the current code exactly.
 - **"Why is it designed this way?"** **`design-rationale.md`** carries the reasoning.

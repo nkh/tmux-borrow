@@ -153,12 +153,20 @@ tum config            # print the schema: every key, its value, default, status
 tum config popup-size 100x40   # set one key live AND persist it to the file
 ```
 
-Then source the keymap from your `tmux.conf` and the completion from your `.bashrc`:
+Registering the keymap is deliberate: the shipped `tum-bindings.conf` is the project's *suggested* map (complete, every verb bound) — you take it as-is, copy and edit it, or register your own file, with **`tum-register-bindings`** (installed next to `tum`):
 
 ```sh
-# in ~/.config/tmux/tmux.conf (or ~/.tmux.conf):
-source-file ~/.config/tum/tum-bindings.conf   # copy from $(PREFIX)/share/tum/tum-bindings.conf
+tum-register-bindings              # menu: take defaults / copy & edit / own file
+tum-register-bindings --defaults   # the shipped keymap as-is
+tum-register-bindings --copy       # copy to ~/.config/tum/, rekey in $EDITOR, register
+tum-register-bindings --unregister # remove every tum binding from this server
+```
 
+`source-file` in your `tmux.conf` is the manual equivalent (what `--defaults` prints; `--permanent` appends it for you). `tum bindings` then lists what is *really registered* on this server — live, from `tmux list-keys`; `tum bindings --reference` lists the suggested keymap. The two differ on purpose.
+
+The completion goes in your `.bashrc`:
+
+```sh
 # in ~/.bashrc:
 source $(PREFIX)/share/tum/tum-completion.bash
 ```
@@ -193,6 +201,7 @@ Each directory has its own `README.md` describing what is in it:
 | `docs/commands-audit.md` | Command overlap and gap audit: which commands are intentional aliases vs redundant, and which capabilities (hide, resize, stack, export) have no command yet. |
 | `docs/implementation.md` | The implementation: the single-file dispatcher, the `tum-tmux` and `tum-state` function groups, the chooser contract, the keymap, and how state is encoded in the per-field `@tum-*` pane options. |
 | `docs/dynamic-layouts.md` | Dynamic layouts: assembling a layout at run time from a script, and the `reuse=`/`command=` layout member attributes. |
+| `docs/book/` | The guided-tour book (mdbook): 12 chapters + appendices, 4 written so far. `make book` builds it, `make book-serve` serves it live at `localhost:3000`, `make book-show` serves it headless on `0.0.0.0:3000`. |
 | `docs/design-rationale.md` | The *why*: design lineage, related-work survey, component-reuse choices, command-surface rationale, and validation scenarios. |
 | `docs/historical/` | The roadmaps that got us here (the phase-3 build plan, etc.). |
 | `man/*.md` | Manpage sources (rendered by `make man`): `tum`(1), one `tum-<cmd>`(1) per subcommand, `tum-formats`(5) (the `.util`/`.layout` format), `tum-keymap`(5) (the full keymap), `tum-bindings`(1). The user guide and keymap live here, not in `docs/`. |

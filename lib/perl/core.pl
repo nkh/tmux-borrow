@@ -379,7 +379,7 @@ our @CFG_STATUS   = qw(honored honored honored honored honored honored
 # line as the blurb. @tum-common-commands filters the index unless $all is set.
 
 our %BLURB = (
-  bindings    => "Pop up a menu of every key binding",
+  bindings    => "List the tum bindings registered on this server (live); --reference: the suggested keymap",
   borrow      => "Attach a utility (or layout) beside the host pane",
   break       => "Promote a borrowed pane to a standalone window",
   check       => "List orphans; --cleanup re-homes them, --dead kills exited panes",

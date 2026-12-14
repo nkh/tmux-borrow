@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# scripts/tum-register-bindings — register the tum key bindings with a live
+# tmux server, on the user's terms.
+#
+# The project ships a *suggested* keymap (tum-bindings.conf) — a big, complete
+# map of every tum verb. Not everyone wants all of it, and not at those exact
+# keys. This script is the middle step: it never silently rebinds anything. It
+# offers to (1) take the defaults as-is, (2) copy them somewhere and open the
+# copy in $EDITOR so you can cut and rekey before registering, or (3) register
+# a file you already have. `tum bindings` then shows what is really registered
+# on the server; `tum bindings --reference` shows what the project suggests.
+#
+# Usage:
+#   tum-register-bindings                 # interactive menu
+#   tum-register-bindings --defaults       # register the shipped map, no menu
+#   tum-register-bindings --copy [PATH]    # copy to PATH (default
+#                                          #   ~/.config/tum/tum-bindings.conf,
+#                                          #   refuses to overwrite), open in
+#                                          #   $EDITOR, then register it
+#   tum-register-bindings --file FILE      # register FILE (your own keymap)
+#   tum-register-bindings --unregister     # remove every tum binding from the
+#                                          #   live server (prefix/tum-* tables)
+#   tum-register-bindings --permanent [F]  # after registering, also append a
+#                                          #   source-file line to tmux.conf
+#   tum-register-bindings --print         # show what is registered now
+#
+# Registration = `tmux source-file`: immediate, this server only, reversible
+# with --unregister. Permanence across servers is the user's tmux.conf line
+# this script prints (or appends with --permanent). TUM_SOCKET / TUM_TMUX are
+# honored, so it registers on the same server tum talks to.
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONF=""      # the shipped/reference keymap
+for c in "${TUM_DATA_DIR:-}" "$SELF_DIR/../share/tum" "$SELF_DIR" "$SELF_DIR/../scripts"; do
+  [[ -n "$c" && -f "$c/tum-bindings.conf" ]] && { CONF="$c/tum-bindings.conf"; break; }
+done
+
+TMX() {  # tmux with the tum socket conventions (lib/core.sh _tm, simplified)
+  local bin="${TUM_TMUX:-tmux}" sock="${TUM_SOCKET:-}"
+  if [[ -n "$sock" ]]; then "$bin" -L "$sock" -f /dev/null "$@"; else "$bin" "$@"; fi
+}
+
+TMUX_CONF="${TMUX_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/tmux/tmux.conf}"
+[[ -f "$TMUX_CONF" ]] || TMUX_CONF="$HOME/.tmux.conf"
+USER_MAP="${XDG_CONFIG_HOME:-$HOME/.config}/tum/tum-bindings.conf"
+
+die() { printf 'tum-register-bindings: %s\n' "$*" >&2; exit 1; }
+
+usage() { sed -n '2,30p' "$0" | sed -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+# register_file <file> — source it on the live server and say what happened
+register_file() {
+  local f="$1"
+  [[ -f "$f" ]] || die "no such keymap file: $f"
+  local err; err="$(mktemp)"
+  TMX source-file "$f" 2>"$err"
+  if [[ -s "$err" ]]; then
+    printf 'tum-register-bindings: tmux rejected some lines in %s:\n' "$f" >&2
+    sed 's/^/  /' "$err" >&2
+    rm -f "$err"; die "registration failed"
+  fi
+  rm -f "$err"
+  printf 'registered: %s\n' "$f"
+  printf '  this server only. make it permanent — add to %s:\n' "$TMUX_CONF"
+  printf '    source-file %s\n' "$f"
+}
+
+# unregister_all — drop every binding this project could have added: the whole
+# tum-* tables (safe: tmux has none of its own) and tum's prefix-table entries
+# (only the keys the shipped map binds: H, t, B).
+unregister_all() {
+  local t k
+  # tmux has no "delete table"; remove every key in each tum table.
+  for t in tum-root tum-flip tum-layout tum-go tum-config; do
+    TMX list-keys -T "$t" 2>/dev/null | awk '{print $4}' | while IFS= read -r k; do
+      [[ -n "$k" ]] && TMX unbind-key -T "$t" "$k" 2>/dev/null
+    done
+  done
+  # prefix-table: remove tum's own additions, and ONLY those. The shipped map
+  # binds H, t, B in the prefix table — but `t` is tmux's clock-mode on a stock
+  # server, so unbind by command, not by key: a prefix key belongs to us only
+  # if its command runs tum.
+  local k line tbl
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    k="$(printf '%s\n' "$line" | awk '{print $4}')"
+    [[ -n "$k" ]] && TMX unbind-key -T prefix "$k" 2>/dev/null
+  done < <(TMX list-keys -T prefix 2>/dev/null | awk '$0 ~ /(^|[^A-Za-z0-9_])tum([^A-Za-z0-9_]|$)/')
+  printf 'unregistered: all tum bindings removed from this server\n'
+  printf 'note: a prefix key tum had taken over (t/H/B) is now unbound;\n'
+  printf '      unbinding cannot restore tmux stock defaults — reload your tmux.conf\n'
+  printf '      (tmux source-file) to get them back.\n'
+}
+
+# live_count — count tum bindings actually registered: everything in the
+# tum-* tables, plus prefix entries whose command runs tum (word boundary, so
+# tmux's own `prefix t` = clock-mode is not counted).
+live_count() {
+  local n=0 t line
+  for t in tum-root tum-flip tum-layout tum-go tum-config; do
+    n=$(( n + $(TMX list-keys -T "$t" 2>/dev/null | wc -l) ))
+  done
+  while IFS= read -r line; do
+    n=$(( n + 1 ))
+  done < <(TMX list-keys -T prefix 2>/dev/null | awk '$0 ~ /(^|[^A-Za-z0-9_])tum([^A-Za-z0-9_]|$)/')
+  printf '%s' "$n"
+}
+
+permanent_append() {  # permanent_append <file>
+  local f="$1"
+  if grep -qsF "source-file $f" "$TMUX_CONF" 2>/dev/null; then
+    printf 'permanent: %s already sources %s\n' "$TMUX_CONF" "$f"
+    return 0
+  fi
+  printf '\n# tum key bindings (registered by tum-register-bindings)\nsource-file %s\n' "$f" >> "$TMUX_CONF" \
+    || die "cannot append to $TMUX_CONF"
+  printf 'permanent: appended "source-file %s" to %s\n' "$f" "$TMUX_CONF"
+}
+
+copy_and_edit() {  # copy_and_edit [dest]
+  local dest="${1:-$USER_MAP}" editor
+  if [[ -e "$dest" ]]; then
+    die "$dest exists; refusing to overwrite (edit it, or pass another path)"
+  fi
+  [[ -n "$CONF" ]] || die "cannot find the shipped tum-bindings.conf to copy"
+  mkdir -p "$(dirname "$dest")" || die "cannot create $(dirname "$dest")"
+  cp "$CONF" "$dest" || die "copy failed"
+  printf 'copied: %s\n' "$dest"
+  editor="${EDITOR:-vi}"
+  if [[ -t 0 && -t 1 ]]; then
+    printf 'opening %s in %s — cut and rekey freely, save and quit to register\n' "$dest" "$editor"
+    "$editor" "$dest" </dev/tty >/dev/null 2>&1 || printf '(editor exited nonzero; registering the file as saved)\n'
+  else
+    printf 'no TTY (headless): edit %s, then re-run with --file %s\n' "$dest" "$dest"
+    return 1
+  fi
+  register_file "$dest"
+}
+
+mode=""
+perm=0
+copyarg=""
+filearg=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage 0 ;;
+    --defaults) mode="${mode:+$mode }defaults"; shift ;;
+    --copy) mode="${mode:+$mode }copy"; shift
+            [[ "${1:-}" != -* && -n "${1:-}" ]] && { copyarg="$1"; shift; } ;;
+    --file) mode="${mode:+$mode }file"; shift
+            [[ -n "${1:-}" ]] && { filearg="$1"; shift; } || die "--file needs a path" ;;
+    --unregister) mode="unregister"; shift ;;
+    --permanent) perm=1; shift ;;
+    --print) mode="print"; shift ;;
+    *) usage 2 ;;
+  esac
+done
+
+case "$mode" in  print)
+    n="$(live_count)"
+    printf 'tum bindings registered on this server: %s\n' "$n"
+    TMX list-keys -T tum-root 2>/dev/null | sed 's/^/  /'
+    exit 0
+    ;;
+  unregister)
+    unregister_all
+    [[ $perm -eq 0 ]] || printf '(the source-file line in %s, if any, is yours to remove)\n' "$TMUX_CONF"
+    exit 0
+    ;;
+esac
+
+if [[ -z "$mode" ]]; then
+  # interactive menu (needs a TTY for `read`)
+  if [[ ! -t 0 ]]; then
+    n="$(live_count)"
+    if [[ "$n" -gt 0 ]]; then
+      printf 'tum bindings registered on this server: %s (tum bindings lists them)\n' "$n"
+      exit 0
+    fi
+    printf 'no tum bindings registered on this server.\n'
+    printf 'headless run — no menu. Choose one:\n'
+    printf '  tum-register-bindings --defaults    # take the shipped keymap as-is\n'
+    printf '  tum-register-bindings --copy       # copy it, edit, then register the copy\n'
+    printf '  tum-register-bindings --file F      # register your own keymap file\n'
+    exit 0
+  fi
+  printf 'tum key bindings — what is registered on this server: %s\n' "$(live_count)"
+  printf 'The project suggests a full keymap (%s),\n' "${CONF:-<not found>}"
+  printf 'but you may not want every binding, or at those keys. Choose:\n'
+  printf '  1) take the defaults as-is\n'
+  printf '  2) copy them to %s and edit before registering\n' "$USER_MAP"
+  printf '  3) register a keymap file you already have\n'
+  printf '  4) unregister (remove all tum bindings from this server)\n'
+  printf '  q) quit, do nothing\n'
+  printf -- '> '
+  read -r ans
+  case "$ans" in
+    1) mode="defaults" ;;
+    2) mode="copy" ;;
+    3) mode="file"
+       printf 'path to your keymap file: '; read -r filearg ;;
+    4) mode="unregister" ;;
+    q|Q|'') exit 0 ;;
+    *) die "unknown choice: $ans" ;;
+  esac
+fi
+
+case "$mode" in
+  defaults)
+    [[ -n "$CONF" ]] || die "cannot find the shipped tum-bindings.conf"
+    register_file "$CONF"
+    ;;
+  copy)
+    copy_and_edit "$copyarg" && exit $?
+    exit 1
+    ;;
+  file)
+    register_file "${filearg:?}"
+    ;;
+  unregister)
+    unregister_all
+    exit 0
+    ;;
+esac
+
+[[ $perm -eq 1 ]] && permanent_append "${filearg:-${copyarg:-$CONF}}"
+exit 0

@@ -9,3 +9,7 @@ baseline-*.log
 man/*.1
 man/*.5
 man/*.7
+
+# mdbook: generated HTML build output and fetched binary
+docs/book/book/
+tools/

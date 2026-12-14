@@ -35,10 +35,11 @@ PREFIX MATCHING). Man pages exist for each: **tum-\<cmd\>**(1).
 - **tum adopt** \[*name*\] \[**--others**|**--window**\] \[**--hide**\] \[**-o** *path*\]
     Adopt the current pane or the window's other panes as a utility.
     `--hide` parks adopted panes hidden; `-o` writes the `.util` to a path.
-- **tum bindings** \[**--popup**|**-p**\]
-    List every key binding; **--popup** shows a read-only reminder.
-    Pick one to run it (the same `tum` command the keymap shells out to). `--list`
-    prints the table. Bound to <prefix> B. See **tum-bindings**(1).
+- **tum bindings** \[**--reference**|**-r**\] \[**--popup**|**-p**\]
+    List the bindings registered on this server (live). --reference: the suggested keymap.
+    Registering is deliberate: **tum-register-bindings** (take the defaults,
+    copy & edit, or your own file). Bound to <prefix> B. See
+    **tum-bindings**(1) and **tum-keymap**(5).
 - **tum borrow** \[*util*|*layout*\] \[*options*\]
     Attach a utility (or layout) beside the host pane.
     Reuses a hidden instance for this host, a pool instance, or creates a new one.

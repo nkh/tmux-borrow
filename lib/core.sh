@@ -467,7 +467,7 @@ tum_help_default() {                      # `tum` / `tum --help` -> command inde
     ' "$md")"
   fi
   if [[ -z "$out" ]]; then
-    out='tum bindings    Pop up a menu of every key binding.
+    out='tum bindings    List the tum bindings registered on this server (live); --reference: the suggested keymap.
 tum borrow      Attach a utility (or layout) beside the host pane.
 tum break       Promote a borrowed pane to a standalone window.
 tum check       List orphans; --cleanup re-homes them, --dead kills exited panes.

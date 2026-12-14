@@ -173,6 +173,7 @@ install: man
 	install -D scripts/tum-clip-preview $(DESTDIR)$(DATADIR)/tum-clip-preview
 	install -D scripts/tum-bindings.conf $(DESTDIR)$(DATADIR)/tum-bindings.conf
 	install -D scripts/tum-bindings.tsv $(DESTDIR)$(DATADIR)/tum-bindings.tsv
+	install -D scripts/tum-register-bindings $(DESTDIR)$(BINDIR)/tum-register-bindings
 	install -D scripts/tum-completion.bash $(DESTDIR)$(DATADIR)/tum-completion.bash
 	@# FEAT-3: ship the example layouts/utils under the data dir so
 	@# `tum borrow dev` works on a clean install (no copy to ~/.config/tum).
@@ -199,8 +200,8 @@ install: man
 #   make install DESTDIR=/tmp/stage PREFIX=/usr/local && make check-install DESTDIR=/tmp/stage PREFIX=/usr/local
 check-install:
 	@err=0; \
-	for f in $(DESTDIR)$(BINDIR)/tum $(DESTDIR)$(LIBDIR)/core.sh $(DESTDIR)$(LIBDIR)/tum-chooser \
-	         $(DESTDIR)$(DATADIR)/tum-clip-preview $(DESTDIR)$(DATADIR)/tum-bindings.conf $(DESTDIR)$(DATADIR)/tum-completion.bash; do \
+	for f in $(DESTDIR)$(BINDIR)/tum $(DESTDIR)$(BINDIR)/tum-register-bindings $(DESTDIR)$(LIBDIR)/core.sh $(DESTDIR)$(LIBDIR)/tum-chooser \
+	         $(DESTDIR)$(DATADIR)/tum-clip-preview $(DESTDIR)$(DATADIR)/tum-bindings.conf $(DESTDIR)$(DATADIR)/tum-bindings.tsv $(DESTDIR)$(DATADIR)/tum-completion.bash; do \
 	  [ -f "$$f" ] || { echo "check-install: MISSING $$f" >&2; err=1; }; \
 	done; \
 	miss=0; \
@@ -222,3 +223,47 @@ clean: server-kill
 bindings:
 	@scripts/gen-bindings.sh > scripts/tum-bindings.conf
 	@echo "regenerated scripts/tum-bindings.conf from tum-bindings.tsv"
+
+# book: build the mdbook (docs/book) to docs/book/book/ with mdbook. The stubs
+# (forthcoming chapters) are generated from outline.md first so the sidebar is
+# complete. mdbook is fetched to tools/mdbook if not on PATH (make book-mdbook).
+MDBOOK := $(shell command -v mdbook 2>/dev/null || echo tools/mdbook/mdbook)
+
+book: book-stubs
+	@$(MAKE) --no-print-directory book-mdbook
+	@cd docs/book && $(CURDIR)/$(MDBOOK) build
+	@echo "book: docs/book/book/index.html"
+
+book-stubs:
+	@scripts/gen-book-stubs.sh
+	@echo "book stubs: docs/book (forthcoming chapters pinned to outline.md)"
+
+book-check:
+	@scripts/gen-book-stubs.sh --check
+	@echo "book stubs: in sync with outline.md"
+
+# fetch the mdbook binary (GitHub release) to tools/mdbook/ unless on PATH.
+ARCH := $(shell uname -m | sed -e 's/aarch64/aarch64/' -e 's/x86_64/x86_64/')
+book-mdbook:
+	@if command -v mdbook >/dev/null 2>&1; then echo "mdbook: found on PATH"; \
+	else if [ -x tools/mdbook/mdbook ]; then echo "mdbook: tools/mdbook/mdbook"; \
+	else echo "mdbook: not found — fetching to tools/mdbook/"; \
+	  mkdir -p tools/mdbook; \
+	  curl -fsSL "https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-$(ARCH)-unknown-linux-gnu.tar.gz" \
+	    | tar -xz -C tools/mdbook; \
+	fi; fi
+
+# book-serve: live-reload server on http://localhost:3000 (Ctrl-C to stop).
+book-serve: book-stubs
+	@$(MAKE) --no-print-directory book-mdbook
+	@cd docs/book && $(CURDIR)/$(MDBOOK) serve --open
+
+# book-show: one-shot render for a headless box: build, print the URL, and
+# keep serving in the background so a remote browser can reach it.
+book-show: book-stubs
+	@$(MAKE) --no-print-directory book-mdbook
+	@cd docs/book && $(CURDIR)/$(MDBOOK) build
+	@echo "book-show: serving docs/book at http://0.0.0.0:3000 (background)"
+	@cd docs/book && nohup $(CURDIR)/$(MDBOOK) serve -n 0.0.0.0 >/tmp/tum-book-serve.log 2>&1 </dev/null & \
+	  sleep 1; curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:3000/ 2>/dev/null && echo "  serving: http://localhost:3000  log: /tmp/tum-book-serve.log" || echo "  (server starting; log: /tmp/tum-book-serve.log)"; \
+	  echo "  (kill: pkill -f 'mdbook serve' || fuser -k 3000/tcp)"

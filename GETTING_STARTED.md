@@ -122,15 +122,22 @@ tum position left logs     # with several shown, reposition 'logs' directly
 tum position right         # no name -> chooser picks which to reposition
 ```
 
-## 4. Keys (optional — one line in tmux.conf)
+## 4. Keys (optional — deliberate, one command)
 
-Add to `~/.config/tmux/tmux.conf` (or `~/.tmux.conf`):
+The shipped `tum-bindings.conf` is the *suggested* keymap — complete, every verb bound. You may not want all of it, so nothing is live until you register it:
+
+```sh
+tum-register-bindings            # menu: take defaults / copy & edit / your own file
+tum-register-bindings --defaults # the shipped keymap as-is, right now
+```
+
+The manual equivalent is one line in `~/.config/tmux/tmux.conf` (or `~/.tmux.conf`), then reload (`tmux source-file ~/.config/tmux/tmux.conf`):
 
 ```sh
 source-file /usr/local/share/tum/tum-bindings.conf
 ```
 
-Then reload (`tmux source-file ~/.config/tmux/tmux.conf`). The five you'll use most (prefix = `C-b` by default):
+`tum bindings` lists what is *really registered* on your server (live); `tum bindings --reference` lists the suggested map. The five you'll use most (prefix = `C-b` by default):
 
 | key | action |
 | --- | --- |
@@ -221,9 +228,9 @@ else
   fi
 fi
 
-conf=""
-for c in "$bindir/../share/tum/tum-bindings.conf" "$bindir/../scripts/tum-bindings.conf" ./scripts/tum-bindings.conf; do
-  [[ -f "$c" ]] && { conf="$c"; break; }; done
+reg=""
+for c in "$bindir/../bin/tum-register-bindings" "$bindir/../scripts/tum-register-bindings" ./scripts/tum-register-bindings; do
+  [[ -f "$c" ]] && { reg="$c"; break; }; done
 
 cat <<EOF
 
@@ -237,10 +244,10 @@ cat <<EOF
     tum position left      # move the shown borrowed pane; the process survives
     tum ls                 # every borrowed pane + its state
     tum close              # = tum close --multi: pick a pane and kill it
-    tum bindings           # print the key bindings
+    tum bindings           # what is really registered on this server
 EOF
-if [[ -n "$conf" ]]; then
-  printf '\n    keys (this tmux server):  tmux source-file %s\n    permanent in tmux.conf:   source-file %s\n' "$conf" "$conf"
+if [[ -n "$reg" ]]; then
+  printf '\n    keys (suggested -> live):  %s            # menu: defaults / copy & edit / own file\n    defaults, this server:     %s --defaults\n    the suggested map only:    tum bindings --reference\n' "$reg" "$reg"
 fi
 echo
 ```
